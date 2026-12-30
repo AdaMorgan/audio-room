@@ -1,0 +1,2 @@
+# No line ending changes: tor/build.sh runs on Linux, and site/ must stay byte for byte as built
+* -text

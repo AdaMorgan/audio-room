@@ -1,0 +1,22 @@
+{
+  "name": "audio-room",
+  "private": true,
+  "type": "module",
+  "imports": { "#tor": "./src/tor/client.ts" },
+  "scripts": {
+    "build": "node build.mjs",
+    "check": "tsc --noEmit --strict --skipLibCheck --allowImportingTsExtensions --target es2022 --lib es2022,dom,dom.iterable --moduleResolution bundler --module esnext src/room/ui.ts src/room/direct-frame.ts src/files/page.ts src/tor/worker.ts src/tor/node-shims.d.ts",
+    "test": "node --test test/unit.mjs && node test/blame.mjs && node test/direct.mjs",
+    "files": "node build.mjs && node server/server.mjs"
+  },
+  "dependencies": {
+    "events": "^3.3.0",
+    "tor-ts": "https://codeload.github.com/kumavis/tor-ts/tar.gz/2efee256ee637f6c8d1be57d3de9c8f8f10a5e2b",
+    "ws": "^8.18.0"
+  },
+  "devDependencies": {
+    "esbuild": "^0.25.0",
+    "playwright-core": "^1.50.0",
+    "typescript": "^5.9.0"
+  }
+}

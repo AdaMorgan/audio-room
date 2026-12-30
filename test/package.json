@@ -1,0 +1,7 @@
+{
+  "name": "audio-room-network-test",
+  "private": true,
+  "type": "module",
+  "scripts": { "up": "python3 network.py up", "test": "node e2e.mjs", "down": "python3 network.py down" },
+  "dependencies": { "kcpjs": "1.0.13" }
+}

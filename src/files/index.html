@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Send a file through Tor</title>
+<style>
+  body { font: 16px/1.5 system-ui, sans-serif; max-width: 42rem; margin: 2rem auto; padding: 0 1rem; color: #222; background: #fff }
+  form, .row { display: flex; gap: .5rem; flex-wrap: wrap; margin: 1rem 0 }
+  button, input { font: inherit; padding: .4rem .7rem }
+  #url, #link { flex: 1; min-width: 12rem }
+  #log { background: #f3f3f3; padding: .7rem; height: 14rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13px }
+  section { border: 1px solid #ccc; border-radius: 6px; padding: .8rem 1rem; margin: .7rem 0 }
+  fieldset { border: 1px solid #ccc; border-radius: 6px; margin: 1rem 0 }
+  fieldset label { display: block; margin: .3rem 0 }
+  #bridgeurl { width: 100%; box-sizing: border-box }
+  .speed { font-size: 2rem; font-weight: 600; font-variant-numeric: tabular-nums }
+  progress { width: 100%; height: 1rem }
+</style>
+<h1>Send a file through Tor</h1>
+<p>Choose a file. This tab becomes the server, and the other person opens the link in Tor Browser.</p>
+<fieldset id="bridge">
+  <legend>Bridge to the Tor network</legend>
+  <label><input type="radio" name="bridge" checked> Snowflake, the bridge of the Tor Project</label>
+  <label><input type="radio" name="bridge" id="own"> Your own bridge</label>
+  <input id="bridgeurl" type="url" aria-label="Address of your own bridge" placeholder="wss://bridge.example/tor">
+</fieldset>
+<form id="form"><input type="file" id="file" aria-label="File" required><button id="go">Create a link</button></form>
+<p id="status" role="status"></p>
+<div id="result" hidden>
+  <div class="row"><input id="url" aria-label="Link" readonly><button id="copy" type="button">Copy</button></div>
+  <p id="sent">Nobody has downloaded it yet</p>
+  <div id="downloads"></div>
+</div>
+<h2>Download in an ordinary browser</h2>
+<p>In Tor Browser just open the link. In an ordinary browser paste it here: the page connects to Tor by itself.</p>
+<form id="get"><input id="link" aria-label="Link to the file" placeholder="http://….onion/…" required><button id="getgo">Download</button></form>
+<p id="getstatus" role="status"></p>
+<div id="gets"></div>
+<h2>Log</h2>
+<pre id="log"></pre>
+<script id="tor" type="text/plain">/*TOR*/</script>
+<script>/*SCRIPT*/</script>
+</html>
