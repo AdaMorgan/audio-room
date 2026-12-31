@@ -1,4 +1,4 @@
-// npm test, or node test/direct.mjs [direct|break|mixed|tor|blocked|lost|relay|invite|granted] [android]: calls on the real page. Tor is replaced by a pipe and STUN is removed, so nothing leaves the machine.
+// npm test, or node test/direct.mjs [direct|break|mixed|tor|blocked|lost|relay|invite|settings|granted] [android]: calls on the real page. Tor is replaced by a pipe and STUN is removed, so nothing leaves the machine.
 import { readFileSync } from "node:fs"; import { createServer } from "node:http"; import { build } from "esbuild"; import { chromium } from "playwright-core"; import { startTurn } from "./turn-server.mjs";
 const here = import.meta.dirname, root = here + "/..";
 const js = async (entry, alias) => (await build({ entryPoints: [root + "/src/room/" + entry], bundle: true, write: false, format: "iife", alias, absWorkingDir: root })).outputFiles[0].text;
@@ -19,8 +19,9 @@ const only = process.argv[2]; const scenario = async (name, mode, run) => { if (
     const cut = ["lost", "relay"].includes(mode), away = line => / typ relay/.test(line) ? line : line.replace(/^((?:a=)?candidate:(?:\S+ ){5})\d+/, (_, start) => start + 59999);
     if (window !== top) return;
     window.made = 0; addEventListener("message", e => { if (e.data === "pc") window.made++; });
+    const setUp = AudioEncoder.prototype.configure; AudioEncoder.prototype.configure = function (c) { window.voiceRate = c.bitrate; return setUp.call(this, c); };
     const real = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
-    navigator.mediaDevices.getUserMedia = async c => { if (!c.video?.width) return real(c); const k = Object.assign(document.createElement("canvas"), { width: c.video.width.ideal, height: c.video.height.ideal }), g = k.getContext("2d"); let i = 0;
+    navigator.mediaDevices.getUserMedia = async c => { if (c.audio) (window.asked ??= []).push(c.audio); if (!c.video?.width) return real(c); const k = Object.assign(document.createElement("canvas"), { width: c.video.width.ideal, height: c.video.height.ideal }), g = k.getContext("2d"); let i = 0;
       setInterval(() => { for (let n = 0; n < 40; n++) { g.fillStyle = `hsl(${(i * 3 + n * 9) % 360} 60% 50%)`; g.fillRect((n * 97 + i * 4) % k.width, (n * 61) % k.height, 90, 60); } i++; }, 33); return k.captureStream(30); };
   }, mode);
   const settings = p => p.evaluate(() => document.querySelectorAll("details").forEach(d => { d.open = true; }));
@@ -100,6 +101,17 @@ await Promise.all([
     });
     for (const p of [a, b]) await until(p, "Through a relay server.*pictures", "the call goes through the server of the room", 40000); check([await logOf(a), await logOf(b)].every(x => /the relay server is ready/.test(x)), "invite: both sides use it"); check(await spy.evaluate(() => sent.includes("test-Password")), "invite: the server came through Tor");
     check(await b.evaluate(() => localStorage.length) === 0 && !/tester|test-Password/.test(await logOf(b) + await logOf(a) + await b.inputValue("#invite")) && !(await logOf(b)).includes(String(turn.port)), "invite: guest does not save, log or pass on the server"); console.log("     invite:", await cards(b)); turn.close();
+  })
+  , scenario("settings", "direct", async ({ context, settings, enter, until, invite, cards }) => {
+    const a = await enter("", "#open", "Anna"), link = await invite(a), b = await enter(link, "#join-direct", "Max"), last = () => b.evaluate(() => { const { noiseSuppression: n, echoCancellation: e, autoGainControl: g } = asked.at(-1); return [n, e, g].join(); });
+    await until(a, "Direct connection.*(640|1280)×(360|720) · (2\\d|3\\d) pictures", "without limits the picture is large and smooth", 40000); check(await last() === "true,true,true" && await b.evaluate(() => voiceRate) === 24000, "settings: the usual ones");
+    await settings(b); await b.uncheck("#noise"); await b.uncheck("#gain"); await b.waitForTimeout(1000); check(await last() === "false,true,false", "settings: the microphone is opened anew without what was turned off", await last());
+    await b.selectOption("#sound-quality", "high"); check(await b.evaluate(() => voiceRate) === 64000, "settings: high sound while everyone is direct"); await b.selectOption("#picture-size", "320"); await b.selectOption("#picture-fps", "10");
+    await until(a, "Microphone · delay 0.*320×180 · (9|10|11) pictures", "both limits work, and the voice goes on", 15000); console.log("     settings:", await cards(a), await cards(b));
+    const c = await enter(link, "#join-tor", "Tora"); await c.waitForTimeout(1500); check(await b.evaluate(() => voiceRate) === 24000, "settings: usual sound as soon as someone is on Tor"); await until(c, "Microphone.*pictures", "guest on Tor hears both", 15000); await c.close();
+    check(await b.waitForFunction(() => voiceRate === 64000, null, { timeout: 30000 }).then(() => true, () => false), "settings: high sound again when that guest has left"); // a closed tab is noticed after a while
+    const d = await context.newPage(); await d.goto(url); check(await d.evaluate(() => ["noise", "echo", "gain"].map(id => document.getElementById(id).checked).join() + ["sound-quality", "picture-size", "picture-fps"].map(id => document.getElementById(id).value).join()) === "false,true,falsehigh,320,10", "settings: remembered");
+    await d.setViewportSize({ width: 430, height: 1150 }); await settings(d); await d.screenshot({ path: root + "/out/look-settings.png" });
   })
   , scenario("granted", "granted", async ({ context, enter, until, invite, cards }) => {
     await context.grantPermissions(["microphone", "camera"], { origin: url.slice(0, -1) }); const a = await enter("", "#open", "Anna"), b = await enter(await invite(a), "#join-direct", "Max");

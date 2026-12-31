@@ -2,8 +2,8 @@ import { connectTor, defaultBridge, setBridge } from "#tor";
 import { log, showNow } from "./debug.ts";
 import { createBlame, createDirect, type LineStats, type Network } from "./direct.ts";
 import { createLink, type Link, type Message } from "./link.ts";
-import { createSound, type Player } from "./sound.ts";
-import { createScreen, openCamera, PICTURE_OFF, type Camera, type Screen } from "./video.ts";
+import { createSound, type Player, type Processing } from "./sound.ts";
+import { createScreen, openCamera, PICTURE_OFF, type Camera, type Limits, type Screen } from "./video.ts";
 
 // The member who opens the room publishes an .onion address, the others connect to it, and the room passes everything on to the
 // rest. Pictures have a second connection with its own path through Tor, so that they do not hold up the voice.
@@ -50,7 +50,8 @@ const nameOf = (id: number) => members.get(id)?.name ?? `member ${id}`;
 const isDirect = (id: number) => [id, myId].every(i => i === 1 || directIds.has(i));
 function showWays() {
   for (const m of members.values()) if (m.direct !== isDirect(m.id)) { m.direct = !m.direct; m.player.setDirect(m.direct); }
-  camera?.setDirect(members.size > 0 && [...members.values()].every(m => m.direct));
+  const allDirect = members.size > 0 && [...members.values()].every(m => m.direct);
+  camera?.setDirect(allDirect); sound?.setHigh(allDirect && highSound);
   for (const m of members.values()) refresh(m);
 }
 
@@ -362,7 +363,7 @@ async function changeCamera() {
   if (camera) { camera.stop(); camera = undefined; delete myCard.dataset.video; showMyPicture(); for (const link of watchers()) link.picture(myId, PICTURE_OFF); }
   if (wanted === "off") return;
   try {
-    const opened = await openCamera(wanted, directRoom, myCard.querySelector("video")!,
+    const opened = await openCamera(wanted, directRoom, limits, myCard.querySelector("video")!,
       packet => { for (const link of watchers()) if (link.picture(myId, packet)) camera?.wholePicture(); },
       () => { if (mine === cameraRequest) { cameraList.value = "off"; void changeCamera().then(() => { $("camera-error").textContent = "The camera was disconnected."; }); } });
     if (mine !== cameraRequest) return opened.stop();
@@ -372,6 +373,26 @@ async function changeCamera() {
 }
 source.onchange = changeSource;
 cameraList.onchange = changeCamera;
+
+// The settings below the lists. They work at once, also during a call, and are kept in this browser.
+const processing: Processing = { noiseSuppression: true, echoCancellation: true, autoGainControl: true }, limits: Limits = { width: 0, fps: 0 }, QUALITY_KEY = "sound and picture";
+let highSound = false;
+const checks = ["noise", "echo", "gain"].map(id => $<HTMLInputElement>(id)), choices = ["sound-quality", "picture-size", "picture-fps"].map(id => $<HTMLSelectElement>(id));
+function readQuality() {
+  [processing.noiseSuppression, processing.echoCancellation, processing.autoGainControl] = checks.map(c => c.checked) as [boolean, boolean, boolean];
+  highSound = choices[0]!.value === "high"; limits.width = Number(choices[1]!.value); limits.fps = Number(choices[2]!.value);
+}
+try {
+  const saved = JSON.parse(localStorage.getItem(QUALITY_KEY) ?? "{}");
+  for (const c of checks) if (typeof saved[c.id] === "boolean") c.checked = saved[c.id];
+  for (const c of choices) if ([...c.options].some(o => o.value === saved[c.id])) c.value = saved[c.id];
+} catch { /* no storage, or not ours */ }
+readQuality();
+$("quality").onchange = e => {
+  readQuality(); showWays();
+  try { localStorage.setItem(QUALITY_KEY, JSON.stringify(Object.fromEntries([...checks.map(c => [c.id, c.checked]), ...choices.map(c => [c.id, c.value])]))); } catch { /* works for this visit only */ }
+  if (checks.includes(e.target as HTMLInputElement) && source.value !== "melody") void changeSource(); // opens the microphone anew
+};
 navigator.mediaDevices?.addEventListener("devicechange", () => void listDevices());
 void listDevices().catch(() => {});
 
@@ -548,7 +569,7 @@ async function enter(run: (name: string) => Promise<void>) {
   try {
     if (!sound) {
       const wanted = source.value;
-      sound = await createSound(wanted); used = wanted; sound.onLost = lostMicrophone;
+      sound = await createSound(wanted, processing); used = wanted; sound.onLost = lostMicrophone;
       if (source.value !== wanted) await changeSource(); else await listDevices();
     }
     await run(cleanName($<HTMLInputElement>("name").value));

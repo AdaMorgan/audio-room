@@ -26,7 +26,10 @@ function counter() {
   };
 }
 
-export async function openCamera(deviceId: string, large: boolean, preview: HTMLVideoElement, onPacket: (packet: Uint8Array) => void, onLost: () => void) {
+// The member's own upper limits, 0 for none. The page may change them while the camera works.
+export type Limits = { width: number; fps: number };
+
+export async function openCamera(deviceId: string, large: boolean, limits: Limits, preview: HTMLVideoElement, onPacket: (packet: Uint8Array) => void, onLost: () => void) {
   if (!("VideoEncoder" in globalThis)) throw new Error("This browser cannot compress video. Use a recent Chrome, Edge or Firefox.");
   const stream = await navigator.mediaDevices.getUserMedia({ video: { deviceId: deviceId ? { exact: deviceId } : undefined, width: { ideal: large ? 1280 : 640 }, height: { ideal: large ? 720 : 360 }, frameRate: { ideal: large ? 30 : 15 } } });
   const [track] = stream.getVideoTracks();
@@ -35,7 +38,10 @@ export async function openCamera(deviceId: string, large: boolean, preview: HTML
   await preview.play();
 
   const canvas = document.createElement("canvas"), draw = canvas.getContext("2d", { alpha: false })!, sent = counter();
-  let way = THROUGH_TOR, rate = START_RATE, configured = 0, resized = -Infinity, needKey = true, keyAt = 0, holdUntil = 0;
+  const fps = () => Math.min(way.fps, limits.fps || Infinity);
+  // More than this gives a small picture nothing.
+  const maxRate = () => Math.min(way.maxRate, !limits.width ? Infinity : limits.width <= 320 ? 300_000 : 1_200_000);
+  let way = THROUGH_TOR, rate = START_RATE, configured = 0, configuredFps = 0, resized = -Infinity, needKey = true, keyAt = 0, holdUntil = 0;
   const encoder = new VideoEncoder({
     output(chunk) {
       const packet = new Uint8Array(5 + chunk.byteLength);
@@ -50,22 +56,24 @@ export async function openCamera(deviceId: string, large: boolean, preview: HTML
     const now = performance.now();
     // Fewer pixels look better than many blurred ones when Tor is slow. The size changes rarely, each change costs a whole picture.
     if (now - resized > 5000) {
-      const width = Math.min(preview.videoWidth, rate < 120_000 ? 320 : rate < 300_000 ? 480 : rate < 1_200_000 ? 640 : 1280);
+      const width = Math.min(preview.videoWidth, limits.width || Infinity, rate < 120_000 ? 320 : rate < 300_000 ? 480 : rate < 1_200_000 ? 640 : 1280);
       if (width !== canvas.width || !configured) { canvas.width = width; canvas.height = Math.round(width * preview.videoHeight / preview.videoWidth / 2) * 2; resized = now; needKey = true; configured = 0; }
     }
-    if (Math.abs(rate - configured) < configured * 0.1) return;
-    configured = rate;
-    encoder.configure({ codec: CODEC, width: canvas.width, height: canvas.height, bitrate: rate, framerate: way.fps, latencyMode: "realtime" });
+    if (Math.abs(rate - configured) < configured * 0.1 && configuredFps === fps()) return;
+    configured = rate; configuredFps = fps();
+    encoder.configure({ codec: CODEC, width: canvas.width, height: canvas.height, bitrate: rate, framerate: configuredFps, latencyMode: "realtime" });
   }
   // When the camera took the picture. The browser does not tell while the tab is hidden, then the time of sending is used.
-  let takenAt = -Infinity, sentTime = 0;
+  let takenAt = -Infinity, sentTime = 0, due = 0;
   const taken = (_: number, frame: VideoFrameCallbackMetadata) => { takenAt = frame.captureTime ?? performance.now(); preview.requestVideoFrameCallback(taken); };
   preview.requestVideoFrameCallback?.(taken);
   const timer = setInterval(() => {
     if (encoder.state === "closed" || preview.readyState < 2 || encoder.encodeQueueSize > 2) return;
     const now = performance.now(), time = Math.round(now - takenAt < 200 ? takenAt : now);
-    if (time <= sentTime || time - sentTime < 800 / way.fps) return;
-    sentTime = time;
+    // Counted from the moment when a picture was due, so that 10 a second also come out of a camera that gives 15.
+    const period = 1000 / fps();
+    if (time <= sentTime || time < due - period * 0.2) return;
+    sentTime = time; due = Math.max(due, time - period) + period;
     configure();
     draw.drawImage(preview, 0, 0, canvas.width, canvas.height);
     const keyFrame = needKey || now - keyAt > 60_000;
@@ -76,7 +84,7 @@ export async function openCamera(deviceId: string, large: boolean, preview: HTML
 
   return {
     // Called once a second with how much longer than usual the pictures are on their way.
-    adapt(lagMs: number) { rate = Math.min(way.maxRate, Math.max(MIN_RATE, rate * (lagMs > 1500 ? 0.5 : lagMs > way.slow ? 0.8 : lagMs < way.fine && performance.now() > holdUntil ? way.growth : 1))); },
+    adapt(lagMs: number) { rate = Math.min(maxRate(), Math.max(MIN_RATE, rate * (lagMs > 1500 ? 0.5 : lagMs > way.slow ? 0.8 : lagMs < way.fine && performance.now() > holdUntil ? way.growth : 1))); },
     // Someone further on cannot keep up.
     slowDown() { rate = Math.max(MIN_RATE, rate * 0.7); holdUntil = performance.now() + 6000; },
     // Whether everyone who watches is connected directly.

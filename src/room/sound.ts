@@ -1,6 +1,7 @@
 // Records, compresses, decompresses and plays sound. Knows nothing about the network.
 const RATE = 48_000;
 const PACKET_MS = 60;
+const VOICE = 24_000, MUSIC = 64_000; // bits per second
 const PACKET = RATE * PACKET_MS / 1000;
 const TOR_BUFFER = 0.4, DIRECT_BUFFER = 0.12; // seconds of sound kept in reserve
 
@@ -106,8 +107,11 @@ function melody(context: AudioContext) {
   return { node: volume as AudioNode, stop() { clearInterval(timer); oscillator.stop(); volume.disconnect(); } };
 }
 
-async function openMicrophone(context: AudioContext, deviceId: string, onLost: () => void) {
-  const audio = { deviceId: deviceId ? { exact: deviceId } : undefined, echoCancellation: true, noiseSuppression: true };
+// What the browser does with the voice before it gets here.
+export type Processing = { echoCancellation: boolean; noiseSuppression: boolean; autoGainControl: boolean };
+
+async function openMicrophone(context: AudioContext, deviceId: string, processing: Processing, onLost: () => void) {
+  const audio = { deviceId: deviceId ? { exact: deviceId } : undefined, ...processing };
   const mediaStream = await navigator.mediaDevices.getUserMedia({ audio });
   const node = new MediaStreamAudioSourceNode(context, { mediaStream });
   const [track] = mediaStream.getAudioTracks();
@@ -115,8 +119,8 @@ async function openMicrophone(context: AudioContext, deviceId: string, onLost: (
   return { node: node as AudioNode, stop() { track!.stop(); node.disconnect(); } };
 }
 
-// A source is "melody", the id of a microphone, or "" for the default microphone.
-export async function createSound(source: string) {
+// A source is "melody", the id of a microphone, or "" for the default microphone. The page may change the processing: the next use() takes it.
+export async function createSound(source: string, processing: Processing) {
   if (!("AudioEncoder" in globalThis)) throw new Error("This browser cannot compress sound. Use a recent Chrome, Edge or Firefox.");
   const context = new AudioContext({ sampleRate: RATE });
   await context.resume();
@@ -137,7 +141,12 @@ export async function createSound(source: string) {
     },
     error: e => console.error(e)
   });
-  encoder.configure({ codec: "opus", sampleRate: RATE, numberOfChannels: 1, bitrate: 24_000, opus: { frameDuration: PACKET_MS * 1000 } } as AudioEncoderConfig);
+  let bitrate = 0;
+  const setBitrate = (wanted: number) => {
+    if (wanted === bitrate) return;
+    encoder.configure({ codec: "opus", sampleRate: RATE, numberOfChannels: 1, bitrate: bitrate = wanted, opus: { frameDuration: PACKET_MS * 1000 } } as AudioEncoderConfig);
+  };
+  setBitrate(VOICE);
   let time = 0, start = Infinity;
   recorder.port.onmessage = ({ data }) => {
     // When the recording began. Messages come late, never early, so the earliest guess is the best; it moves slowly after the clocks.
@@ -155,12 +164,13 @@ export async function createSound(source: string) {
     // The old source keeps playing until the new one is ready, and stays if the new one fails.
     async use(source: string) {
       const mine = ++request;
-      const next = source === "melody" ? melody(context) : await openMicrophone(context, source, () => sound.onLost?.());
+      const next = source === "melody" ? melody(context) : await openMicrophone(context, source, processing, () => sound.onLost?.());
       if (mine !== request) return next.stop();
       current?.stop();
       current = next; next.node.connect(mute);
     },
     level: () => levelOf(meter),
+    setHigh(high: boolean) { setBitrate(high ? MUSIC : VOICE); },
     // Silence is still sent, so an observer cannot tell who is speaking and the buffers do not run dry.
     toggleMute() { mute.gain.value = mute.gain.value ? 0 : 1; return !mute.gain.value; },
 

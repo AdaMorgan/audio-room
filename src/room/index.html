@@ -19,6 +19,7 @@
   #devices { margin: 18px 0; max-width: 520px; } #devices label:not(:first-child) { margin-top: 16px; }
   .hint { margin: 6px 0 0; font-size: 14px; color: var(--dim); }
   .error { margin: 6px 0 0; color: var(--bad); } .error:empty { display: none; }
+  #devices label.check { display: flex; align-items: center; gap: 10px; font-weight: 400; margin: 10px 0 0; } .check input { width: 18px; height: 18px; margin: 0; accent-color: var(--accent); }
   #join-tor { width: 100%; } details { margin-top: 18px; } details details { padding-left: 14px; border-left: 1px solid var(--line); } summary { cursor: pointer; font-weight: 600; } details label { margin-top: 12px; }
   input[type=text], input[type=password], select { width: 100%; font: inherit; color: inherit; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 10px 12px; }
   .row { display: flex; gap: 8px; } .row input { flex: 1; min-width: 0; }
@@ -71,6 +72,21 @@
       <select id="camera"><option value="off">Camera is off</option><option value="">Default camera</option></select>
       <p class="hint">All microphones and cameras appear in these lists after you allow access.</p>
       <p class="error" id="camera-error" role="status"></p>
+      <details id="quality">
+        <summary>Sound and picture settings</summary>
+        <label class="check"><input id="noise" type="checkbox" checked> Suppress noise</label>
+        <label class="check"><input id="echo" type="checkbox" checked> Suppress echo</label>
+        <label class="check"><input id="gain" type="checkbox" checked> Adjust the volume by itself</label>
+        <p class="hint">Turn echo suppression off only with headphones on. For music turn all three off.</p>
+        <label for="sound-quality">Sound quality</label>
+        <select id="sound-quality"><option value="voice">Voice</option><option value="high">High, for music</option></select>
+        <p class="hint">High works only while everyone is connected directly. Through Tor it would cause breaks.</p>
+        <label for="picture-size">Picture size</label>
+        <select id="picture-size"><option value="0">Auto: up to 1280×720 directly, 640×360 through Tor</option><option value="640">At most 640×360</option><option value="320">At most 320×180</option></select>
+        <label for="picture-fps">Pictures per second</label>
+        <select id="picture-fps"><option value="0">Auto: up to 30 directly, 15 through Tor</option><option value="15">At most 15</option><option value="10">At most 10</option></select>
+        <p class="hint">These are upper limits. When the network is slow, the page lowers the quality by itself so that the voice does not fall behind.</p>
+      </details>
     </div>
     <div id="opening">
       <label for="connection">Connection of the new room</label>
