@@ -3,7 +3,7 @@ import { log, showNow } from "./debug.ts";
 import { createBlame, createDirect, type LineStats, type Network } from "./direct.ts";
 import { createLink, type Link, type Message } from "./link.ts";
 import { canChooseSpeakers, createSound, type Player, type Processing } from "./sound.ts";
-import { createScreen, openCamera, PICTURE_OFF, type Camera, type Limits, type Screen } from "./video.ts";
+import { createScreen, openCamera, PICTURE_OFF, readsAv1, type Camera, type Limits, type Screen } from "./video.ts";
 
 // The member who opens the room publishes an .onion address, the others connect to it, and the room passes everything on to the
 // rest. Pictures have a second connection with its own path through Tor, so that they do not hold up the voice.
@@ -14,7 +14,7 @@ const VERSION = 4; // raise it when pages of different versions stop understandi
 const MAX_MEMBERS = 5;
 const ADDRESS = /^[a-z2-7]{56}$/, DIRECT_MARK = ".direct";
 
-type Source = { melody: boolean; muted: boolean; sharing: boolean }; // what a member sends as the sound, and whether the picture is a screen
+type Source = { melody: boolean; muted: boolean; sharing: boolean; av1: boolean }; // what a member sends as the sound, whether the picture is a screen, and whether pictures in AV1 can be shown there
 type Member = Source & { id: number; name: string; direct: boolean; card: HTMLElement; player: Player; screen: Screen };
 type Guest = { name: string; link: Link; token: string; tor: boolean; pictures?: Link; direct?: [Link, Link]; way?: ReturnType<typeof createDirect>; blame?: ReturnType<typeof createBlame>; stuck?(text: string): void; askedAt: number };
 
@@ -22,7 +22,7 @@ const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getEleme
 const members = new Map<number, Member>();
 let myId = 0, roundTrips: Record<number, number> = {}, sound: Awaited<ReturnType<typeof createSound>>;
 
-const sourceOf = (m: any): Source => ({ melody: m?.melody === true, muted: m?.muted === true, sharing: m?.sharing === true });
+const sourceOf = (m: any): Source => ({ melody: m?.melody === true, muted: m?.muted === true, sharing: m?.sharing === true, av1: m?.av1 === true });
 const cleanName = (name: unknown) => String(name ?? "").trim().slice(0, 32) || "Guest";
 const reason = (e: any) => String(e?.message ?? e).replace(/[a-z2-7]{56}(\.onion)?/g, "the room").slice(0, 160);
 const pause = (ms: number) => new Promise(ok => setTimeout(ok, ms));
@@ -51,7 +51,7 @@ const isDirect = (id: number) => [id, myId].every(i => i === 1 || directIds.has(
 function showWays() {
   for (const m of members.values()) if (m.direct !== isDirect(m.id)) { m.direct = !m.direct; m.player.setDirect(m.direct); }
   const allDirect = members.size > 0 && [...members.values()].every(m => m.direct);
-  camera?.setDirect(allDirect); sound?.setHigh(allDirect && highSound);
+  camera?.setDirect(allDirect); camera?.setAv1([...members.values()].every(m => m.av1)); sound?.setHigh(allDirect && highSound);
   for (const m of members.values()) refresh(m);
 }
 
@@ -319,7 +319,8 @@ const source = $<HTMLSelectElement>("source"), cameraList = $<HTMLSelectElement>
 let shared: MediaStream | undefined; // the screen that goes to the others instead of the camera
 let used = "", muted = false, announce = () => {};
 let camera: Camera | undefined, cameraRequest = 0, watchers: () => Link[] = () => [];
-const mySource = (): Source => ({ melody: used === "melody", muted, sharing: !!shared });
+let av1 = false; void readsAv1().then(yes => { av1 = yes; });
+const mySource = (): Source => ({ melody: used === "melody", muted, sharing: !!shared, av1 });
 const deviceError = (e: any, device: string) => e?.name === "NotAllowedError" ? `The ${device} is not allowed. Allow it in the browser.`
   : e?.name === "NotFoundError" || e?.name === "OverconstrainedError" ? `This ${device} was not found.`
   : e?.name === "NotReadableError" ? `The ${device} is busy in another program.` : reason(e);
@@ -519,8 +520,8 @@ function showNumbers() {
     if (line) text.push(`  line ${line.path}, round trip ${line.rttMs} ms`, `  sending ${line.kbps} kbit/s, waiting: voice ${line.voiceQueue} B, pictures ${ms(line.pictureQueue / 1024)} KB, voice packets given up ${line.dropped}`);
   }
   if (camera) {
-    const { width, height, kbps } = camera.stats(), size = `${width}×${height}`;
-    text.push(`My picture: ${size}, ${kbps} kbit/s, late by ${watchers().map(link => Math.round(Math.max(0, link.lag()))).join(", ") || "-"} ms`);
+    const { codec, width, height, kbps } = camera.stats(), size = `${width}×${height}`;
+    text.push(`My picture: ${size}, ${codec}, ${kbps} kbit/s, late by ${watchers().map(link => Math.round(Math.max(0, link.lag()))).join(", ") || "-"} ms`);
     if (size !== mySize) log(`My picture is now ${mySize = size}`);
   }
   showNow(text);

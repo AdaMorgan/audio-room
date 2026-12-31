@@ -1,6 +1,8 @@
 // Records, compresses, decompresses and shows the picture of a camera or of a screen. Knows nothing about the network.
 // A packet is: flags, the time of the picture in milliseconds (4 bytes), compressed picture.
-const CODEC = "vp09.00.40.08"; // level 4.0 is enough for a screen of 1920×1080
+// AV1 looks better than VP9 at the same rate, so it gets a smaller one. VP9 is for browsers without AV1 and for slow computers.
+// Level 4.0 of both is enough for a screen of 1920×1080.
+const AV1 = "av01.0.08M.08", VP9 = "vp09.00.40.08", AV1_SHARE = 0.7;
 // A direct line reacts to too many pictures at once, and the voice waits in the same line, so there the limits are strict.
 const THROUGH_TOR = { fps: 15, maxRate: 800_000, growth: 1.08, fine: 300, slow: 600 }, DIRECT = { fps: 30, maxRate: 2_500_000, growth: 1.15, fine: 80, slow: 200 };
 // Text on a screen needs many pixels and few pictures a second. A whole picture of a page of text is large (at 110 kbit/s about
@@ -9,7 +11,11 @@ const SCREEN_THROUGH_TOR = { ...THROUGH_TOR, fps: 5, maxRate: 250_000 }, SCREEN_
 const MAX_PACKET = 250_000; // a link breaks on a frame of more than 256 KB
 const MAX_WAITING = 150;
 const MIN_RATE = 40_000, START_RATE = 110_000;
-const KEY = 1, OFF = 2;
+const KEY = 1, OFF = 2, IN_AV1 = 4; // the last one is set on whole pictures, the ones after it are in the same codec
+const TOO_LATE = 45; // so many moments without a free encoder mean that this computer is too slow for AV1
+
+// Whether this browser can show AV1. A member who cannot gets VP9, and so does everyone else in the room.
+export const readsAv1 = async () => { try { return !!(await VideoDecoder.isConfigSupported({ codec: AV1 })).supported; } catch { return false; } };
 
 export const PICTURE_OFF = new Uint8Array([OFF]);
 export const isKey = (packet: Uint8Array) => (packet[0]! & KEY) !== 0;
@@ -54,18 +60,23 @@ export async function openCamera(source: string | MediaStream, large: boolean, l
   // On a busy computer the encoder that the browser chooses sometimes fails with "Encoder initialization error", most often with a
   // screen. The one in software did not, so a screen starts with it, and a camera goes over to it after such an error.
   let inSoftware = ofScreen;
+  // Who watches may not know AV1, this browser may not write it, or it may be too slow here.
+  let wantsAv1 = false, writesAv1 = false, late = 0, configuredCodec = "", sentCodec = "";
+  try { writesAv1 = !!(await VideoEncoder.isConfigSupported({ codec: AV1, width: 1280, height: 720, bitrate: 1_000_000, framerate: 30, latencyMode: "realtime" })).supported; } catch { /* then VP9 */ }
+  const giveUpAv1 = () => { writesAv1 = false; if (encoder.state !== "closed") encoder.close(); encoder = createEncoder(); configured = 0; needKey = true; };
   const createEncoder = () => new VideoEncoder({
-    output(chunk) {
+    output(chunk, about) {
+      sentCodec = about?.decoderConfig?.codec ?? sentCodec;
       if (chunk.byteLength > MAX_PACKET) { rate = Math.max(MIN_RATE, rate / 2); resized = -Infinity; needKey = skipping = true; return; }
       if (skipping && chunk.type !== "key") return; // it builds on the one that was too large
       skipping = false;
       const packet = new Uint8Array(5 + chunk.byteLength);
-      packet[0] = chunk.type === "key" ? KEY : 0;
+      packet[0] = chunk.type === "key" ? KEY | (sentCodec.startsWith("av01") ? IN_AV1 : 0) : 0;
       new DataView(packet.buffer).setUint32(1, chunk.timestamp / 1000);
       chunk.copyTo(packet.subarray(5));
       sent.add(packet.length); onPacket(packet);
     },
-    error: e => { console.error(e); if (inSoftware) return onLost(); inSoftware = needKey = true; configured = 0; encoder = createEncoder(); }
+    error: e => { console.error(e); if (configuredCodec === AV1) return giveUpAv1(); if (inSoftware) return onLost(); inSoftware = needKey = true; configured = 0; encoder = createEncoder(); }
   });
   let encoder = createEncoder();
   function sizeOf(wide: number, high: number) {
@@ -81,9 +92,11 @@ export async function openCamera(source: string | MediaStream, large: boolean, l
       const [width, height] = sizeOf(wide, high);
       if (width !== canvas.width || height !== canvas.height || !configured) { canvas.width = width; canvas.height = height; resized = now; needKey = true; configured = 0; }
     }
-    if (Math.abs(rate - configured) < configured * 0.1 && configuredFps === fps()) return;
-    configured = rate; configuredFps = fps();
-    encoder.configure({ codec: CODEC, width: canvas.width, height: canvas.height, bitrate: rate, framerate: configuredFps, latencyMode: "realtime", hardwareAcceleration: inSoftware ? "prefer-software" : "no-preference" });
+    const codec = writesAv1 && wantsAv1 ? AV1 : VP9;
+    if (Math.abs(rate - configured) < configured * 0.1 && configuredFps === fps() && codec === configuredCodec) return;
+    if (codec !== configuredCodec) needKey = true;
+    configured = rate; configuredFps = fps(); configuredCodec = codec;
+    encoder.configure({ codec, width: canvas.width, height: canvas.height, bitrate: codec === AV1 ? rate * AV1_SHARE : rate, framerate: configuredFps, latencyMode: "realtime", hardwareAcceleration: inSoftware ? "prefer-software" : "no-preference" });
   }
   // When the camera took the picture. The browser does not tell while the tab is hidden, then the time of sending is used.
   let takenAt = -Infinity, sentTime = 0, due = 0;
@@ -91,7 +104,9 @@ export async function openCamera(source: string | MediaStream, large: boolean, l
   preview.requestVideoFrameCallback?.(taken);
   let latest: VideoFrame | undefined; // only while the tab is hidden
   const tick = () => {
-    if (encoder.state === "closed" || !latest && preview.readyState < 2 || encoder.encodeQueueSize > 2) return;
+    if (encoder.state === "closed" || !latest && preview.readyState < 2) return;
+    if (encoder.encodeQueueSize > 2) { if (configuredCodec === AV1 && ++late > TOO_LATE) giveUpAv1(); return; }
+    late = Math.max(0, late - 1);
     const now = performance.now(), time = Math.round(now - takenAt < 200 ? takenAt : now);
     // Counted from the moment when a picture was due, so that 10 a second also come out of a camera that gives 15.
     const period = 1000 / fps();
@@ -99,7 +114,7 @@ export async function openCamera(source: string | MediaStream, large: boolean, l
     sentTime = time; due = Math.max(due, time - period) + period;
     configure(latest?.displayWidth ?? preview.videoWidth, latest?.displayHeight ?? preview.videoHeight);
     if (ofScreen) draw.imageSmoothingQuality = "high"; // a new size resets it
-    draw.drawImage(latest ?? preview,0, 0, canvas.width, canvas.height);
+    draw.drawImage(latest ?? preview, 0, 0, canvas.width, canvas.height);
     const keyFrame = needKey || now - keyAt > 60_000;
     if (keyFrame) { needKey = false; keyAt = now; }
     const frame = new VideoFrame(canvas, { timestamp: time * 1000 });
@@ -124,8 +139,10 @@ export async function openCamera(source: string | MediaStream, large: boolean, l
     slowDown() { rate = Math.max(MIN_RATE, rate * 0.7); holdUntil = performance.now() + 6000; },
     // Whether everyone who watches is connected directly.
     setDirect(all: boolean) { if (!all && way === direct) rate = Math.min(rate, START_RATE); way = all ? direct : viaTor; },
+    // Whether everyone who watches knows AV1.
+    setAv1(all: boolean) { wantsAv1 = all; },
     wholePicture() { needKey = true; },
-    stats: () => ({ width: canvas.width, height: canvas.height, ...sent.read() }),
+    stats: () => ({ codec: sentCodec.startsWith("av01") ? "AV1" : "VP9", width: canvas.width, height: canvas.height, ...sent.read() }),
     stop() { clearInterval(timer); track!.stop(); latest?.close(); latest = undefined; preview.srcObject = null; if (encoder.state !== "closed") encoder.close(); }
   };
 }
@@ -137,7 +154,7 @@ export function createScreen(canvas: HTMLCanvasElement, soundDelay: () => number
   let waiting: { time: number; packet: Uint8Array }[] = [], newest = -1;
   const show = (on: boolean) => { if (visible !== on) onVisible(visible = on); };
   const close = () => { if (decoder && decoder.state !== "closed") decoder.close(); decoder = undefined; };
-  const open = () => {
+  const open = (codec: string) => {
     const created = new VideoDecoder({
       output(frame) {
         if (canvas.width !== frame.displayWidth || canvas.height !== frame.displayHeight) { canvas.width = frame.displayWidth; canvas.height = frame.displayHeight; }
@@ -146,13 +163,13 @@ export function createScreen(canvas: HTMLCanvasElement, soundDelay: () => number
       },
       error: e => console.error(e)
     });
-    created.configure({ codec: CODEC, optimizeForLatency: true, hardwareAcceleration: "prefer-software" });
+    created.configure({ codec, optimizeForLatency: true, hardwareAcceleration: "prefer-software" });
     return created;
   };
   function decode({ time, packet }: { time: number; packet: Uint8Array }) {
     const key = isKey(packet);
     // Every whole picture gets a new decoder: the old one may hang when the size changes.
-    if (key) { close(); decoder = open(); }
+    if (key) { close(); decoder = open(packet[0]! & IN_AV1 ? AV1 : VP9); }
     if (!decoder || decoder.state === "closed") return;
     decoder.decode(new EncodedVideoChunk({ type: key ? "key" : "delta", timestamp: time * 1000, data: packet.subarray(5) as BufferSource }));
   }
