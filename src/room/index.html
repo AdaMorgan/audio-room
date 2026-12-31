@@ -107,13 +107,13 @@
     <div id="opening">
       <label for="connection">Connection of the new room</label>
       <select id="connection"><option value="tor">Through Tor: hides IP addresses, slower</option><option value="direct">Direct: faster, shows IP addresses</option></select>
-      <p class="hint" id="direct-hint" hidden>You and each guest will see each other's IP address, and so will the STUN servers of Cloudflare and Google, and of Nextcloud if the connection fails. With a VPN for the whole computer it is the address of the VPN. A VPN extension of the browser does not hide yours. If a direct connection does not open, the page says why and offers to continue through Tor.</p>
+      <p class="hint" id="direct-hint" hidden>You and each guest will see each other's IP address, and so will the STUN servers of Cloudflare, Google, Nextcloud and Telnyx. With a VPN for the whole computer it is the address of the VPN. A VPN extension of the browser does not hide yours. If a direct connection does not open, the page says why and offers to continue through Tor.</p>
       <button id="open" class="main">Open a room</button>
     </div>
     <label for="code" id="code-label">Room link</label>
     <div class="row"><input id="code" type="text" autocomplete="off" spellcheck="false"><button id="join">Join</button></div>
     <div id="direct-choice" hidden>
-      <p class="warn">A direct call is faster, but the member who opened the room will see your IP address. So will the STUN servers of Cloudflare and Google, of Nextcloud if the connection fails, and the relay server of the room if it has one. With a VPN for the whole computer it is the address of the VPN. A VPN extension of the browser does not hide yours.</p>
+      <p class="warn">A direct call is faster, but the member who opened the room will see your IP address. So will the STUN servers of Cloudflare, Google, Nextcloud and Telnyx, and the relay server of the room if it has one. With a VPN for the whole computer it is the address of the VPN. A VPN extension of the browser does not hide yours.</p>
       <button id="join-direct" class="main">Join directly</button><button id="join-tor">Join through Tor</button>
     </div>
     <details id="advanced"><summary>Connection settings</summary>
@@ -127,6 +127,7 @@
     <details id="own-server">
       <summary>Your own STUN or TURN server</summary>
       <p class="hint">Not required, and used only for direct connections. Voice and video go through a TURN server when they cannot go directly. The server then sees both IP addresses, but not what is said. If you open the room, guests who join directly get this server with its login and password through Tor and type nothing. Any of them could copy the password, so use one made only for this.</p>
+      <p class="hint">A STUN server only tells you your public address. Enter one if all the usual ones are blocked for you: <code>stun:stun.example.com:3478</code>, without login and password. It is asked together with the usual ones.</p>
       <label for="server">Address</label>
       <input id="server" type="text" placeholder="turn:relay.example.com:3478" autocomplete="off" spellcheck="false">
       <label for="server-login">Login</label>
@@ -150,7 +151,7 @@
   </section>
 </main>
 <aside id="debug" aria-label="Debug">
-  <header>Debug <button id="debug-copy">Copy</button></header>
+  <header>Debug <span><button id="debug-direct">Check direct</button> <button id="debug-copy">Copy</button></span></header>
   <pre id="debug-now"></pre>
   <div id="debug-log" tabindex="0"></div>
 </aside>

@@ -3,13 +3,13 @@ import { MinimalKcpSession } from "tor-ts/packages/snowflake/src/kcp/session.ts"
 import { SmuxSession } from "tor-ts/packages/snowflake/src/smux/session.ts";
 import { buildTurbotunnelPreamble, newClientId } from "tor-ts/packages/snowflake/src/turbotunnel.ts";
 
-export const PUBLIC_SNOWFLAKE = {
-  url: "wss://snowflake.torproject.net/",
-  fingerprint: "2B280B23E1107BB62ABFC40DDCC8824814F80A72",
-};
-
 const SILENCE = 25_000; // the bridge speaks every 10 seconds, only a dead connection is silent for longer
 const GIVE_UP = 60_000; // how long to try to reconnect before the session is closed
+// The bridge sends a packet again when its answer is late, but over a WebSocket packets are only late, never lost: a third of all the
+// traffic were such copies. An answer that carries an earlier time makes the bridge wait longer, and the copies are gone. The price:
+// what is really lost while the WebSocket is being replaced comes so much later.
+const PATIENCE = 1500;
+const ANSWER = 82; // KCP: the type of a packet is in byte 4, the time of the packet that it answers in bytes 8 to 11
 
 export function connectSnowflake(url: string, onLog: (text: string) => void) {
   return async (_address: string) => {
@@ -89,6 +89,10 @@ export function connectSnowflake(url: string, onLog: (text: string) => void) {
     smux.on("close", () => end("the bridge closed the session"));
     kcp.onError((error) => end(error.message));
     kcp.attachSink((packet) => {
+      if (packet[4] === ANSWER) {
+        const view = new DataView(packet.buffer, packet.byteOffset);
+        view.setUint32(8, view.getUint32(8, true) - PATIENCE, true);
+      }
       // Packets are lost while the WebSocket is being replaced: KCP sends them again.
       if (ws?.readyState === WebSocket.OPEN) ws.send(encodeEncapsulatedData(packet) as Uint8Array<ArrayBuffer>);
     });

@@ -1,4 +1,6 @@
 // The official tor in a Web Worker. The page asks for addresses and connections; for tor these are ordinary local TCP connections.
+import type { Bridge } from "./client.ts";
+import { reachable } from "./public-bridges.ts";
 import { connectRelay } from "./relay-socket.ts";
 import { keepFiles, loadFiles } from "./saved-state.ts";
 import { connectSnowflake } from "./snowflake.ts";
@@ -215,11 +217,11 @@ async function host(service: number, key: string, port: number) {
   }
 }
 
-async function start(bridge: { kind: string; url: string; fingerprint?: string }, extra = "") {
+async function start(bridge: Bridge, extra = "") {
   const log = (text: string) => post({ log: text });
-  const snowflake = bridge.kind === "snowflake";
-  const name = snowflake ? bridge.fingerprint! : "relay";
-  dial = snowflake ? connectSnowflake(bridge.url, log) : connectRelay(bridge.url);
+  const snowflake = bridge.kind === "snowflake" ? await reachable(bridge.bridges, log) : undefined;
+  const name = snowflake?.fingerprint ?? "relay";
+  dial = bridge.kind === "relay" ? connectRelay(bridge.url) : connectSnowflake(snowflake!.url, log);
   let fresh = false;
   let ready = false;
   const line = (text: string) => {
@@ -239,7 +241,7 @@ async function start(bridge: { kind: string; url: string; fingerprint?: string }
   const found = await loadFiles(tor.FS, "/data", name);
   fresh = !found.includes("state");
   if (found.length) log("From the last visit: " + found.join(", "));
-  const viaBridge = snowflake ? `UseBridges 1\nBridge 192.0.2.3:443 ${bridge.fingerprint}\n` : "";
+  const viaBridge = snowflake ? `UseBridges 1\nBridge 192.0.2.3:443 ${snowflake.fingerprint}\n` : "";
   tor.FS.writeFile("/torrc", TORRC + viaBridge + extra);
   await tor.callMain(["-f", "/torrc"]); // returns at once, tor keeps running
 }

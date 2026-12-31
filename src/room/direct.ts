@@ -1,4 +1,6 @@
 // A direct connection between two browsers, in a frame of its own (see direct-frame.ts). Gives two streams: voice and pictures.
+import { STUN_NAMES } from "./peer.ts";
+
 export type Signal = { kind: "offer" | "answer"; attempt: number; sdp: string };
 export type LineStats = { path: string; rttMs: number; kbps: number; voiceQueue: number; pictureQueue: number; dropped: number };
 // What a side found out about itself after a failure. "unsure" and "unknown" blame no one.
@@ -15,7 +17,7 @@ export function blame(mine: Network | undefined, theirs: Network | undefined, na
   const guilty = (why: typeof SURE) => sides.flatMap(([who, n]) => n && why[n] ? `${who}: ${why[n]}` : []).join("; and ");
   if (guilty(SURE)) return guilty(SURE);
   if (!mine || !theirs) return;
-  const unclear = sides.flatMap(([who, n]) => n === "unsure" ? `only one of three check servers answered on ${who}` : n === "unknown" ? `${who} did not say, its page may be old` : []);
+  const unclear = sides.flatMap(([who, n]) => n === "unsure" ? `only one STUN server answered on ${who}` : n === "unknown" ? `${who} did not say, its page may be old` : []);
   return guilty(LIKELY) || `not clear: ${unclear.join(", ") || "both networks look fine, but a firewall on either side may still drop the traffic"}`;
 }
 // Which way the test packets were lost. A side has heard the other one when at least one packet came from it.
@@ -78,10 +80,32 @@ function openFrame(own: RTCIceServer | undefined, on: { open(streams: Streams): 
   document.body.append(frame);
   return {
     close,
+    check: async (): Promise<Check> => { await ready; return ask({ ask: "check", own }); },
     offer: async (): Promise<string> => { await ready; return ask({ ask: "offer", own }); },
     answer: async (sdp: string, first: boolean): Promise<string> => { await ready; return ask({ ask: "answer", sdp, first, own }); },
     accept: (sdp: string): Promise<void> => ask({ ask: "accept", sdp })
   };
+}
+
+// Whether this side can take part in a direct call, found out before one. Asks the STUN servers, so they see the IP address.
+type Check = { network: Network; silent?: string[]; own?: boolean };
+export async function checkDirect(own?: RTCIceServer): Promise<Check> {
+  const nothing = () => {}, frame = openFrame(own, { open: nothing, failed: nothing, closed: nothing, log: nothing, stats: nothing });
+  try { return await frame.check(); } catch (e: any) { return { network: e?.network ?? "unknown" }; } finally { frame.close(); }
+}
+export function tellCheck({ network, silent, own }: Check, server?: RTCIceServer): string[] {
+  const turn = String(server?.urls).startsWith("turn");
+  const answer = turn && own ? "YES, at least through the TURN server"
+    : network === "unknown" ? "the check did not work"
+    : network === "none" && own ? "MAYBE, YOUR side: only your own STUN server answered"
+    : network === "split" ? "MAYBE, YOUR side: it has two public addresses, as when a VPN has exceptions for some sites"
+    : SURE[network] ? `NO, YOUR side: ${SURE[network]}`
+    : LIKELY[network] ? `MAYBE, YOUR side: ${LIKELY[network]}`
+    : network === "unsure" ? "MAYBE, YOUR side: only one STUN server answered"
+    : "YES from your side, the other side must be able to do it too";
+  return [`Direct connection possible: ${answer}`,
+    ...silent ? STUN_NAMES.map(name => `  STUN ${name}: ${silent.includes(name) ? "NO ANSWER" : "answers"}`) : [],
+    ...own === undefined ? [] : [`  your ${turn ? "TURN" : "STUN"} server: ${own ? "answers" : "NO ANSWER"}`]];
 }
 
 // Some NATs let a connection through only when their own side starts it, so the second attempt goes the other way.

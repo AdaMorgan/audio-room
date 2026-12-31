@@ -1,21 +1,21 @@
 // The page's side of Tor: starts the Worker and gives .onion addresses and connections.
-import { PUBLIC_SNOWFLAKE } from "./snowflake.ts";
+import { PUBLIC_BRIDGES, type PublicBridge } from "./public-bridges.ts";
 
 export interface ByteStream {
   receive(): Promise<Uint8Array | null>; // null at the end
   sendBytes(data: Uint8Array): Promise<unknown>;
   close(): Promise<unknown>;
 }
-export type Bridge = { kind: "snowflake"; url: string; fingerprint: string } | { kind: "relay"; url: string };
+export type Bridge = { kind: "snowflake"; bridges: PublicBridge[] } | { kind: "relay"; url: string };
 export type Tor = Awaited<ReturnType<typeof create>>;
-export const defaultBridge: Bridge = { kind: "snowflake", ...PUBLIC_SNOWFLAKE };
+export const defaultBridge: Bridge = { kind: "snowflake", bridges: PUBLIC_BRIDGES };
 
 let bridge: Bridge = defaultBridge;
 let tor: Promise<Tor> | undefined;
 
 export function setBridge(value: Bridge) {
   if (tor) throw new Error("Tor is already connected: reload the page to change the bridge");
-  if (!/^wss?:$/.test(new URL(value.url).protocol)) throw new Error("The bridge address must start with wss://");
+  if (value.kind === "relay" && !/^wss?:$/.test(new URL(value.url).protocol)) throw new Error("The bridge address must start with wss://");
   bridge = value;
 }
 

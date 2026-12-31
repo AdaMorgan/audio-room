@@ -1,6 +1,6 @@
 // Runs in a sandboxed frame without access to the microphone and the camera. A page that has them lets WebRTC use every network
 // adapter, past the VPN too. Here the browser uses only the usual way out, so others see the same address as any site does.
-import { createPeer, examine } from "./peer.ts";
+import { answers, createPeer, examine } from "./peer.ts";
 
 // Small parts, because a long one holds up the voice. The voice has a channel of its own that drops old sound instead of sending it late.
 const LIMIT = 64 * 1024, PART = 16 * 1024;
@@ -81,6 +81,10 @@ addEventListener("message", ({ ports: [port] }) => {
       return;
     }
     try {
+      if (m.ask === "check") {
+        await checkPrivacy(); const [seen, own] = await Promise.all([examine(), m.own ? answers(m.own) : undefined]);
+        return port.postMessage({ reply: m.id, result: { ...seen, own } });
+      }
       let result: string | undefined; const from = performance.now(); if (m.ask !== "offer") last = !m.first;
       if (m.ask === "offer") { await checkPrivacy(); result = await start(m.own).offer(); }
       if (m.ask === "answer") { await checkPrivacy(); result = await start(m.own).answer(m.sdp, failed, m.first ? FIRST_ATTEMPT_MS : SECOND_ATTEMPT_MS); }

@@ -1,22 +1,27 @@
-const STUN = ["stun:stun.cloudflare.com:3478", "stun:stun.l.google.com:19302"];
+// All of them are asked at once and one answer is enough. The last two are for networks that block the well-known ones. In Russia, by
+// the measurements of OONI from October to December 2026, Google answered in 36 % of the tests, Nextcloud in 94 % (on its port 443 only
+// in 4 %) and Telnyx in 98 %. OONI does not test Cloudflare.
+const KNOWN = ["stun:stun.cloudflare.com:3478", "stun:stun.l.google.com:19302"], SPARE = ["stun:stun.nextcloud.com:3478", "stun:stun.telnyx.com:3478"];
+const STUN = [...KNOWN, ...SPARE];
+export const STUN_NAMES = STUN.map(url => url.split(":")[1]!);
 
-// Which kind of network this side has, asked after a failure. Unlike nat() below it also asks each server alone: a port that looks
-// stable proves nothing when only one of them answered. People let the servers above past their VPN, and then these see another
-// address than the other side does, so a server that no one has on such a list is asked too. Two answers of three are enough.
-const OTHER_STUN = "stun:stun.nextcloud.com:443";
+// Which kind of network this side has, asked for the debug panel and after a failure. Unlike nat() below it also asks each server
+// alone: a port that looks stable proves nothing when only one of them answered. People let the well-known servers past their VPN, and
+// then these see another address than the other side does and than the spare ones do. Two answers are enough.
+const gather = (server: RTCIceServer, type: string, ms: number) => new Promise<string[]>(ok => {
+  const pc = new RTCPeerConnection({ iceServers: [server] }), seen = new Set<string>();
+  pc.onicecandidate = ({ candidate: c }) => { if (c?.type === type) seen.add(`${c.address} ${c.port}`); };
+  pc.createDataChannel(""); void pc.createOffer().then(offer => pc.setLocalDescription(offer)).catch(() => {});
+  setTimeout(() => { pc.close(); ok([...seen]); }, ms);
+});
+// Whether the member's own STUN or TURN server gives an address.
+export const answers = async (server: RTCIceServer, ms = 4000) => (await gather(server, String(server.urls).startsWith("turn") ? "relay" : "srflx", ms)).length > 0;
 export async function examine(ms = 4000): Promise<{ network: "fine" | "changes" | "split" | "unsure" | "none"; silent: string[] }> {
-  const gather = (urls: string[]) => new Promise<string[]>(ok => {
-    const pc = new RTCPeerConnection({ iceServers: [{ urls }] }), seen = new Set<string>();
-    pc.onicecandidate = ({ candidate: c }) => { if (c?.type === "srflx") seen.add(`${c.address} ${c.port}`); };
-    pc.createDataChannel(""); void pc.createOffer().then(offer => pc.setLocalDescription(offer)).catch(() => {});
-    setTimeout(() => { pc.close(); ok([...seen]); }, ms);
-  });
-  const servers = [...STUN, OTHER_STUN];
-  const found = await Promise.all([servers, ...servers.map(url => [url])].map(gather)), alone = found.slice(1);
-  const silent = servers.filter((_, i) => !alone[i]!.length).map(url => url.split(":")[1]!);
+  const found = await Promise.all([STUN, ...STUN.map(url => [url])].map(urls => gather({ urls }, "srflx", ms))), alone = found.slice(1);
+  const silent = STUN_NAMES.filter((_, i) => !alone[i]!.length);
   if (!found.flat().length) return { network: "none", silent };
   const hosts = (list: string[]) => new Set(list.filter(a => !a.includes(":")).map(a => a.split(" ")[0]));
-  const usual = hosts(alone.slice(0, -1).flat()); if (usual.size && [...hosts(alone.at(-1)!)].some(h => !usual.has(h))) return { network: "split", silent };
+  const usual = hosts(alone.slice(0, KNOWN.length).flat()); if (usual.size && [...hosts(alone.slice(KNOWN.length).flat())].some(h => !usual.has(h))) return { network: "split", silent };
   const usesIPv4 = found.flat().some(a => !a.includes(":")), [together, ...each] = found.map(l => l.filter(a => a.includes(":") !== usesIPv4));
   return { network: together!.length > 1 ? "changes" : each.filter(l => l.length).length > 1 ? "fine" : "unsure", silent };
 }

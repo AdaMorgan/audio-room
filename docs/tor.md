@@ -19,6 +19,10 @@ and checks their hashes. The same sources and tools give the same `tor.js` byte 
 - An address counts as ready when three relays have accepted its descriptor.
 - Sometimes the first connection hangs for 45 to 120 seconds: a circuit is not built, or a relay does not give the descriptor.
   After 10 seconds the page starts another attempt on a new circuit, four at most. The parameters of `tor` are not changed.
+- The Tor Project has two Snowflake bridges. The page takes the second one only when the first does not open a connection: in three
+  measurements of each on 31 December 2026 the second was about half as fast, with twice the delay.
+- By itself the Snowflake bridge sends a third of its packets twice, because it takes late answers for losses. `src/tor/snowflake.ts`
+  makes it more patient. This layer is below `tor` and changes nothing in it.
 - `src/tor/saved-state.ts` keeps the entry guards and the network directory in IndexedDB, about 9 MB, apart for every bridge.
   Lasting guards matter for anonymity. No `.onion` keys are stored. One tab writes, the others read.
 - Any bridge sees the IP address of the tab and the amount of traffic. If both sides use one bridge, it can link them by time.

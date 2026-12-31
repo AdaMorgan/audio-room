@@ -6,6 +6,7 @@ import { test } from "node:test";
 import { attachRelayBridge } from "../server/relay-bridge.mjs";
 import { fetchFile } from "../src/files/fetch-file.ts";
 import { serveFile } from "../src/files/serve-file.ts";
+import { reachable } from "../src/tor/public-bridges.ts";
 
 const listen = (server) => new Promise((resolve) => server.listen(0, "127.0.0.1", () => resolve(server.address().port)));
 
@@ -118,6 +119,26 @@ test("a cancel stops at once and closes the streams", async () => {
   await new Promise((resolve) => setTimeout(resolve, 10));
   assert.equal(from.closedCount(), from.lanes.length);
   await assert.rejects(fetchFile(from.connect, link, memory().sink, undefined, { signal: cancel.signal }), { name: "AbortError" });
+});
+
+test("the second public bridge is used only when the first one is closed", async () => {
+  const real = globalThis.WebSocket, tried = [], said = [];
+  const choose = (...open) => {
+    tried.length = said.length = 0;
+    globalThis.WebSocket = class {
+      constructor(url) { tried.push(url); if (open.includes(url)) setTimeout(() => this.onopen(), 5); else if (url === "refused") setTimeout(() => this.onerror(), 5); }
+      close() {}
+    };
+    return reachable([{ url: "refused" }, { url: "silent" }, { url: "last" }], (text) => said.push(text), 30);
+  };
+  try {
+    assert.equal((await choose("refused", "silent")).url, "refused");
+    assert.deepEqual([tried, said], [["refused"], []]);
+    assert.equal((await choose("silent")).url, "silent");
+    assert.equal((await choose("last")).url, "last");
+    assert.match(said.at(-1), /bridge 3 answers/);
+    assert.equal((await choose()).url, "refused");
+  } finally { globalThis.WebSocket = real; }
 });
 
 test("a write error stops all circuits", async () => {

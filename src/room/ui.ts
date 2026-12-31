@@ -1,6 +1,6 @@
 import { connectTor, defaultBridge, setBridge } from "#tor";
 import { log, showNow } from "./debug.ts";
-import { createBlame, createDirect, type LineStats, type Network } from "./direct.ts";
+import { checkDirect, createBlame, createDirect, tellCheck, type LineStats, type Network } from "./direct.ts";
 import { createLink, type Link, type Message } from "./link.ts";
 import { canChooseSpeakers, createSound, type Player, type Processing } from "./sound.ts";
 import { createScreen, openCamera, PICTURE_OFF, readsAv1, type Camera, type Limits, type Screen } from "./video.ts";
@@ -44,7 +44,7 @@ let waitingIds = new Set<number>(); // guests without a direct connection who ha
 const offers = new Map<number, () => void>(); // members to whom the direct connection did not open, and how to go on through Tor
 let choseTor = false; // so that a guest who enters again after a break is not asked again
 const lines = new Map<number, LineStats>(); // direct lines of this page: to the guests, or of a guest to the room (1)
-let ownServer: RTCIceServer | undefined;
+let ownServer: RTCIceServer | undefined, roomServer: RTCIceServer | undefined; // the second one is what a guest uses, own or given
 const wayName = (id: number) => /relay/.test(lines.get(myId === 1 ? id : 1)?.path ?? "") ? "Through a relay server" : "Direct connection";
 const nameOf = (id: number) => members.get(id)?.name ?? `member ${id}`;
 const isDirect = (id: number) => [id, myId].every(i => i === 1 || directIds.has(i));
@@ -295,7 +295,10 @@ async function enterRoom(client: any, name: string, address: string, attempts: n
           inside = true; myId = Number(m.id);
           showRoom(name, address);
           throughTor = !directRoom || choseTor || m.direct !== true;
-          if (!throughTor) goDirect(chooseServer(m.server));
+          if (!throughTor) {
+            goDirect(roomServer = chooseServer(m.server));
+            if (roomServer !== ownServer) void checkMySide(roomServer);
+          }
           for (const other of m.members) addMember(Number(other.id), cleanName(other.name), sourceOf(other));
           sound.onPacket = packet => { if (direct || throughTor) main().sound(myId, packet); };
           watchers = () => [direct?.[1] ?? (throughTor ? pictures : undefined)].flatMap(link => link ?? []);
@@ -517,8 +520,21 @@ function refresh(member: Member) {
 // The parts of the delay, so that it is clear which one is to blame.
 const heardBreaks = new Map<number, number>();
 let mySize = "";
+// Whether this side can connect directly. It asks the STUN servers, which see the IP address, so by itself it only runs for who chose
+// a direct call.
+let mySide: string[] = [], check = 0;
+async function checkMySide(server?: RTCIceServer) {
+  const mine = ++check;
+  showNow(mySide = ["Direct connection possible: checking…"]);
+  const text = tellCheck(await checkDirect(server), server); if (mine !== check) return;
+  showNow(mySide = text); log(text[0]!);
+}
+$("debug-direct").onclick = () => {
+  if (!directRoom && !confirm("The STUN servers of Cloudflare, Google, Nextcloud and Telnyx, and your own one if you entered it, will see your IP address. Check now?")) return;
+  try { void checkMySide(roomServer ?? readOwnServer()); } catch (e) { log(reason(e)); }
+};
 function showNumbers() {
-  const text: string[] = [];
+  const text = [...mySide];
   for (const m of members.values()) {
     const s = m.player.stats(), way = ((roundTrips[m.id] ?? 0) + (roundTrips[myId] ?? 0)) / 2, line = lines.get(m.id), ms = Math.round;
     const before = heardBreaks.get(m.id) ?? 0; heardBreaks.set(m.id, s.breaks);
@@ -576,7 +592,7 @@ function checkServer(address: string, username: string, credential: string): RTC
   const urls = /^(stun|turns?):/.test(address) ? address : `turn:${address}`, found = OWN_ADDRESS.exec(urls.replace(TRANSPORT, "$1"));
   if (!found || found[1] && !(+found[1] > 0 && +found[1] < 65536)) throw new Error("Your own server: the address must look like turn:relay.example.com:3478.");
   if (!urls.startsWith("turn")) return { urls };
-  if (!(username && credential)) throw new Error("Your own server: TURN needs a login and a password.");
+  if (!(username && credential)) throw new Error("Your own server: TURN needs a login and a password. For a STUN server write stun: before the address.");
   return { urls, username, credential };
 }
 function readOwnServer() {
@@ -584,12 +600,13 @@ function readOwnServer() {
   try { if (server) localStorage.setItem(OWN_KEY, JSON.stringify([server.urls, server.username ?? "", server.credential ?? ""])); else localStorage.removeItem(OWN_KEY); } catch { /* works for this visit only */ }
   return server;
 }
-// The guest's own TURN server comes first, then the one of the room. What came from the room is checked like typed text.
+// The guest's own TURN server comes first, then the TURN server of the room, the guest's own STUN server and the one of the room. What
+// came from the room is checked like typed text.
 function chooseServer(given: any): RTCIceServer | undefined {
   if (ownServer?.credential) return ownServer;
   try {
     const server = checkServer(String(given?.urls ?? ""), String(given?.username ?? ""), String(given?.credential ?? ""));
-    if (server) { log("The room gave its STUN or TURN server"); return server; }
+    if (server && (server.credential || !ownServer)) { log("The room gave its STUN or TURN server"); return server; }
   } catch { log("The room gave a STUN or TURN server with a wrong address, it is not used"); }
   return ownServer;
 }
@@ -647,8 +664,8 @@ async function enter(run: (name: string) => Promise<void>) {
     buttons.forEach(b => { b.disabled = false; });
   }
 }
-$("open").onclick = () => enter(async name => { directRoom = connection.value === "direct"; if (directRoom) ownServer = readOwnServer(); await openRoom(name); });
-const join = (direct: boolean) => enter(async name => { const address = read(); directRoom = direct; if (direct) ownServer = readOwnServer(); await joinRoom(name, address); });
+$("open").onclick = () => enter(async name => { directRoom = connection.value === "direct"; if (directRoom) void checkMySide(ownServer = readOwnServer()); await openRoom(name); });
+const join = (direct: boolean) => enter(async name => { const address = read(); directRoom = direct; if (direct) void checkMySide(ownServer = readOwnServer()); await joinRoom(name, address); });
 $("join").onclick = $("join-tor").onclick = () => join(false);
 $("join-direct").onclick = () => join(true);
 $("copy").onclick = async () => {
