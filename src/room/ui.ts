@@ -1,6 +1,6 @@
 import { connectTor, defaultBridge, setBridge } from "#tor";
 import { log, showNow } from "./debug.ts";
-import { checkDirect, createBlame, createDirect, tellCheck, type LineStats, type Network } from "./direct.ts";
+import { checkDirect, createBlame, createDirect, tellCheck, type Check, type LineStats } from "./direct.ts";
 import { createLink, type Link, type Message } from "./link.ts";
 import { canChooseSpeakers, createSound, type Player, type Processing } from "./sound.ts";
 import { createScreen, openCamera, PICTURE_OFF, readsAv1, type Camera, type Limits, type Screen } from "./video.ts";
@@ -87,7 +87,7 @@ async function openRoom(name: string) {
       setSource(id, sourceOf(m));
     } else if (m.t === "pong") roundTrips[id] = Math.max(0, performance.now() - Number(m.at));
     else if (m.t === "signal") void guests.get(id)?.way?.receive(m.signal);
-    else if (m.t === "no direct") { guests.get(id)?.stuck?.("No direct connection"); guests.get(id)?.blame?.theirs(m.network, m.heard); }
+    else if (m.t === "no direct") { guests.get(id)?.stuck?.("No direct connection"); guests.get(id)?.blame?.theirs(m.network, m.heard, m.ports); }
     else if (m.t === "tor") throughTor(id);
   };
   const throughTor = (id: number) => {
@@ -107,8 +107,8 @@ async function openRoom(name: string) {
       if (guest.tor || guest.direct) return;
       notes.set(id, text); offers.set(id, () => { guest.link.send({ t: "tor" }); throughTor(id); }); showWays();
     };
-    const blame = guest.blame = createBlame(() => nameOf(id), (text, packets) => { log(`Direct, ${nameOf(id)}: WHO IS IN THE WAY: ${text}`); if (packets) log(`Direct, ${nameOf(id)}: ${packets}`); stuck(`No direct connection: ${text}`); });
-    const failed = (why: string, network?: Network, heard?: boolean) => { log(`Direct, ${nameOf(id)}: failed, ${why}`); guest.link.send({ t: "no direct", network, heard }); stuck(`No direct connection: ${why}`); blame.mine(network, heard); };
+    const blame = guest.blame = createBlame(() => nameOf(id), (text, packets, details) => { for (const line of [`WHO IS IN THE WAY: ${text}`, ...packets ? [packets] : [], ...details]) log(`Direct, ${nameOf(id)}: ${line}`); stuck(`No direct connection: ${text}`); });
+    const failed = (why: string, found?: Check, heard?: boolean) => { log(`Direct, ${nameOf(id)}: failed, ${why}`); guest.link.send({ t: "no direct", network: found?.network, heard, ports: found?.ports }); stuck(`No direct connection: ${why}`); tellMySide(found); blame.mine(found, heard); };
     const lost = () => {
       if (!guest.direct) return;
       const old = guest.direct; guest.direct = undefined; for (const link of old) link.close();
@@ -215,7 +215,7 @@ async function enterRoom(client: any, name: string, address: string, attempts: n
       if (throughTor || direct) return;
       notes.set(myId, text); offers.set(1, () => { host.send({ t: "tor" }); goOn(); }); showWays();
     };
-    const blame = createBlame(() => nameOf(1), (text, packets) => { log(`Direct, room: WHO IS IN THE WAY: ${text}`); if (packets) log(`Direct, room: ${packets}`); stuck(`No direct connection: ${text}`); });
+    const blame = createBlame(() => nameOf(1), (text, packets, details) => { for (const line of [`WHO IS IN THE WAY: ${text}`, ...packets ? [packets] : [], ...details]) log(`Direct, room: ${line}`); stuck(`No direct connection: ${text}`); });
     const takeSound = (from: number, packet: Uint8Array) => members.get(from)?.player.play(packet);
     const takePicture = (from: number, packet: Uint8Array) => members.get(from)?.screen.play(packet);
     const takeWish = (m: Message) => { if (m.t === "whole picture") { camera?.wholePicture(); if (m.slow) camera?.slowDown(); } };
@@ -224,7 +224,7 @@ async function enterRoom(client: any, name: string, address: string, attempts: n
       if (m.t === "source") setSource(Number(m.id), sourceOf(m));
       if (m.t === "left") { removeMember(Number(m.id)); sound.chime(false); }
       if (m.t === "signal") void way?.receive(m.signal);
-      if (m.t === "no direct" && way) { stuck("No direct connection"); blame.theirs(m.network, m.heard); }
+      if (m.t === "no direct" && way) { stuck("No direct connection"); blame.theirs(m.network, m.heard, m.ports); }
       if (m.t === "tor") goOn();
       if (m.t === "ping") {
         waitingIds = new Set((Array.isArray(m.waiting) ? m.waiting : []).map(Number));
@@ -254,7 +254,7 @@ async function enterRoom(client: any, name: string, address: string, attempts: n
       }
     };
     const goDirect = (server?: RTCIceServer) => {
-      const failed = (why: string, network?: Network, heard?: boolean) => { log(`Direct, room: failed, ${why}`); host.send({ t: "no direct", network, heard }); stuck(`No direct connection: ${why}`); blame.mine(network, heard); };
+      const failed = (why: string, found?: Check, heard?: boolean) => { log(`Direct, room: failed, ${why}`); host.send({ t: "no direct", network: found?.network, heard, ports: found?.ports }); stuck(`No direct connection: ${why}`); tellMySide(found); blame.mine(found, heard); };
       const lost = () => {
         if (!direct) return;
         const old = direct; direct = undefined; for (const link of old) link.close();
@@ -522,12 +522,17 @@ const heardBreaks = new Map<number, number>();
 let mySize = "";
 // Whether this side can connect directly. It asks the STUN servers, which see the IP address, so by itself it only runs for who chose
 // a direct call.
-let mySide: string[] = [], check = 0;
+let mySide: string[] = [], check = 0, checked: Check | undefined, checkedWith: RTCIceServer | undefined;
 async function checkMySide(server?: RTCIceServer) {
-  const mine = ++check;
+  const mine = ++check; checked = undefined; checkedWith = server;
   showNow(mySide = ["Direct connection possible: checking…"]);
-  const text = tellCheck(await checkDirect(server), server); if (mine !== check) return;
-  showNow(mySide = text); log(text[0]!);
+  const found = await checkDirect(server); if (mine === check) tellMySide(found);
+}
+// A failed call measures again, and the panel must not go on showing what was true before it.
+function tellMySide(found?: Check) {
+  if (!found) return;
+  const text = tellCheck(checked = { own: checked?.own, ...found }, checkedWith), kind = (navigator as any).connection?.type; if (kind) text.push(`  your network: ${kind}`);
+  check++; showNow(mySide = text); for (const line of text) log(line);
 }
 $("debug-direct").onclick = () => {
   if (!directRoom && !confirm("The STUN servers of Cloudflare, Google, Nextcloud and Telnyx, and your own one if you entered it, will see your IP address. Check now?")) return;

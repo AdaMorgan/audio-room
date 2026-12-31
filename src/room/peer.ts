@@ -8,22 +8,39 @@ export const STUN_NAMES = STUN.map(url => url.split(":")[1]!);
 // Which kind of network this side has, asked for the debug panel and after a failure. Unlike nat() below it also asks each server
 // alone: a port that looks stable proves nothing when only one of them answered. People let the well-known servers past their VPN, and
 // then these see another address than the other side does and than the spare ones do. Two answers are enough.
-const gather = (server: RTCIceServer, type: string, ms: number) => new Promise<string[]>(ok => {
-  const pc = new RTCPeerConnection({ iceServers: [server] }), seen = new Set<string>();
+const gather = (server: RTCIceServer, type: string, ms: number) => new Promise<{ seen: string[]; unfound: boolean }>(ok => {
+  const pc = new RTCPeerConnection({ iceServers: [server] }), seen = new Set<string>(); let unfound = false;
   pc.onicecandidate = ({ candidate: c }) => { if (c?.type === type) seen.add(`${c.address} ${c.port}`); };
+  pc.onicecandidateerror = e => { if (/lookup|resol/i.test(e.errorText)) unfound = true; };
   pc.createDataChannel(""); void pc.createOffer().then(offer => pc.setLocalDescription(offer)).catch(() => {});
-  setTimeout(() => { pc.close(); ok([...seen]); }, ms);
+  setTimeout(() => { pc.close(); ok({ seen: [...seen], unfound }); }, ms);
 });
 // Whether the member's own STUN or TURN server gives an address.
-export const answers = async (server: RTCIceServer, ms = 4000) => (await gather(server, String(server.urls).startsWith("turn") ? "relay" : "srflx", ms)).length > 0;
-export async function examine(ms = 4000): Promise<{ network: "fine" | "changes" | "split" | "unsure" | "none"; silent: string[] }> {
-  const found = await Promise.all([STUN, ...STUN.map(url => [url])].map(urls => gather({ urls }, "srflx", ms))), alone = found.slice(1);
-  const silent = STUN_NAMES.filter((_, i) => !alone[i]!.length);
-  if (!found.flat().length) return { network: "none", silent };
+export const answers = async (server: RTCIceServer, ms = 4000) => (await gather(server, String(server.urls).startsWith("turn") ? "relay" : "srflx", ms)).seen.length > 0;
+
+// How one network hands out public ports when the same connection asks several servers. The steps between the ports are safe to show,
+// the ports are not. "one": a single server answered, which proves nothing.
+export const PORT_KINDS = ["none", "one", "same", "order", "random", "address"] as const;
+export type Ports = { kind: typeof PORT_KINDS[number]; steps: number[] };
+export type Nat = { IPv4: Ports; IPv6: Ports };
+// Other traffic takes ports in between, so steps in order are small but rarely exactly 1.
+const LARGEST_STEP = 60;
+function portsOf(together: string[], alone: string[][]): Ports {
+  const own = together.map(a => a.split(" ")), sorted = own.map(([, port]) => Number(port)).sort((a, b) => a - b), steps = sorted.slice(1).map((port, i) => port - sorted[i]!);
+  if (new Set(own.map(([ip]) => ip)).size > 1) return { kind: "address", steps: [] };
+  if (own.length > 1) return steps.every(s => s <= LARGEST_STEP) ? { kind: "order", steps } : { kind: "random", steps: [] };
+  const answered = alone.filter(l => l.length).length;
+  return { kind: answered > 1 ? "same" : answered || own.length ? "one" : "none", steps: [] };
+}
+export async function examine(ms = 4000): Promise<{ network: "fine" | "changes" | "split" | "unsure" | "none"; silent: string[]; unfound: string[]; ports: Nat }> {
+  const all = await Promise.all([STUN, ...STUN.map(url => [url])].map(urls => gather({ urls }, "srflx", ms))), found = all.map(g => g.seen), alone = found.slice(1);
+  const of = (IPv6: boolean) => { const [together, ...each] = found.map(l => l.filter(a => a.includes(":") === IPv6)); return portsOf(together!, each); };
+  const silent = STUN_NAMES.filter((_, i) => !alone[i]!.length), facts = { silent, unfound: silent.filter(name => all[1 + STUN_NAMES.indexOf(name)]!.unfound), ports: { IPv4: of(false), IPv6: of(true) } };
+  if (!found.flat().length) return { network: "none", ...facts };
   const hosts = (list: string[]) => new Set(list.filter(a => !a.includes(":")).map(a => a.split(" ")[0]));
-  const usual = hosts(alone.slice(0, KNOWN.length).flat()); if (usual.size && [...hosts(alone.slice(KNOWN.length).flat())].some(h => !usual.has(h))) return { network: "split", silent };
-  const usesIPv4 = found.flat().some(a => !a.includes(":")), [together, ...each] = found.map(l => l.filter(a => a.includes(":") !== usesIPv4));
-  return { network: together!.length > 1 ? "changes" : each.filter(l => l.length).length > 1 ? "fine" : "unsure", silent };
+  const usual = hosts(alone.slice(0, KNOWN.length).flat()); if (usual.size && [...hosts(alone.slice(KNOWN.length).flat())].some(h => !usual.has(h))) return { network: "split", ...facts };
+  const { kind } = facts.ports.IPv4.kind === "none" ? facts.ports.IPv6 : facts.ports.IPv4;
+  return { network: kind === "same" ? "fine" : kind === "one" ? "unsure" : "changes", ...facts };
 }
 
 // A WebRTC connection between two browsers. The browser prefers a direct way and uses a relay (TURN) only when there is none.
@@ -64,12 +81,25 @@ export function createPeer(own?: RTCIceServer) {
 
   // Every few seconds the browser sends a check to the other side and answers its checks. A pair that gave up disappears from the
   // statistics, so its last numbers are kept. Firefox does not count what it receives: then `heard` stays undefined.
-  const pairs = new Map<string, { sent: number; answered: number; received?: number }>();
+  const pairs = new Map<string, { way: string; sent: number; answered: number; received?: number }>();
+  // "prflx" is an address the other side did not know about itself: its network used another port for us than for the STUN servers.
+  const wayOf = (mine: any, other: any) => {
+    const address = String(other?.address ?? other?.ip ?? "");
+    return mine?.candidateType === "relay" || other?.candidateType === "relay" ? "relay server" : other?.candidateType === "prflx" ? "a port the other side did not name"
+      : other?.candidateType === "host" ? "local network" : address.includes(":") ? "IPv6" : address ? "IPv4" : "unknown way";
+  };
   async function checks() {
-    for (const s of ((await pc.getStats()) as any).values()) if (s.type === "candidate-pair") pairs.set(s.id, { sent: s.requestsSent ?? 0, answered: s.responsesReceived ?? 0, received: s.requestsReceived });
-    const all = [...pairs.values()], sum = (of: "sent" | "answered" | "received") => all.reduce((n, p) => n + (p[of] ?? 0), 0);
-    const [sent, answered, received] = [sum("sent"), sum("answered"), sum("received")], counted = all.some(p => p.received !== undefined);
-    return { sent, answered, received: counted ? received : "unknown", heard: answered + received > 0 ? true : sent && counted ? false : undefined };
+    const stats = [...((await pc.getStats()) as any).values()] as any[], byId = new Map(stats.map(s => [s.id, s]));
+    for (const s of stats) if (s.type === "candidate-pair") pairs.set(s.id, { way: pairs.get(s.id)?.way ?? wayOf(byId.get(s.localCandidateId), byId.get(s.remoteCandidateId)), sent: s.requestsSent ?? 0, answered: s.responsesReceived ?? 0, received: s.requestsReceived });
+    const count = (list: { sent: number; answered: number; received?: number }[]) => {
+      const sum = (of: "sent" | "answered" | "received") => list.reduce((n, p) => n + (p[of] ?? 0), 0);
+      return { sent: sum("sent"), answered: sum("answered"), received: list.some(p => p.received !== undefined) ? sum("received") : undefined };
+    };
+    const all = [...pairs.values()], { sent, answered, received } = count(all);
+    return {
+      sent, answered, received: received ?? "unknown", heard: answered + (received ?? 0) > 0 ? true : sent && received !== undefined ? false : undefined,
+      ways: [...new Set(all.map(p => p.way))].map(way => { const c = count(all.filter(p => p.way === way)); return `${way}: sent ${c.sent}, answered ${c.answered}, came ${c.received ?? "unknown"}`; })
+    };
   }
 
   return {
