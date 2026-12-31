@@ -67,8 +67,10 @@ of traffic, but not the content. Do not put it on a server whose address must st
 
 For direct rooms only. Some networks drop direct packets, and then a call can go through a TURN server, for example
 [coturn](https://github.com/coturn/coturn). Each member may enter one on the page: `turn:relay.example.com:3478` with a login and a
-password. One of the two sides is enough. The page still tries the direct way first. The address and the password stay in that
-browser, without encryption. The server sees both IP addresses, but not the content. Port 3478 passes where others are closed.
+password. It belongs on the side whose network blocks direct connections: that side then sends everything to port 3478, which is often
+open where others are closed. The other side sends to a random port of the server, so if both networks block, both sides need it.
+The page still tries the direct way first. The address and the password stay in that browser, without encryption. The server sees
+both IP addresses, but not the content.
 
 ## Limits
 
