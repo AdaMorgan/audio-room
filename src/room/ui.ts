@@ -14,13 +14,15 @@ const VERSION = 4; // raise it when pages of different versions stop understandi
 const MAX_MEMBERS = 5;
 const ADDRESS = /^[a-z2-7]{56}$/, DIRECT_MARK = ".direct";
 
-type Member = { id: number; name: string; melody: boolean; direct: boolean; card: HTMLElement; player: Player; screen: Screen };
+type Source = { melody: boolean; muted: boolean }; // what a member sends as the sound
+type Member = Source & { id: number; name: string; direct: boolean; card: HTMLElement; player: Player; screen: Screen };
 type Guest = { name: string; link: Link; token: string; tor: boolean; pictures?: Link; direct?: [Link, Link]; way?: ReturnType<typeof createDirect>; blame?: ReturnType<typeof createBlame>; stuck?(text: string): void; askedAt: number };
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const members = new Map<number, Member>();
 let myId = 0, roundTrips: Record<number, number> = {}, sound: Awaited<ReturnType<typeof createSound>>;
 
+const sourceOf = (m: any): Source => ({ melody: m?.melody === true, muted: m?.muted === true });
 const cleanName = (name: unknown) => String(name ?? "").trim().slice(0, 32) || "Guest";
 const reason = (e: any) => String(e?.message ?? e).replace(/[a-z2-7]{56}(\.onion)?/g, "the room").slice(0, 160);
 const pause = (ms: number) => new Promise(ok => setTimeout(ok, ms));
@@ -80,9 +82,8 @@ async function openRoom(name: string) {
   const takePicture = (id: number, packet: Uint8Array) => { members.get(id)?.screen.play(packet); passPicture(id, packet); };
   const takeMessage = (id: number, m: Message) => {
     if (m.t === "source") {
-      const melody = m.melody === true;
-      everyone({ t: "source", id, melody }, id);
-      setMelody(id, melody);
+      everyone({ t: "source", id, ...sourceOf(m) }, id);
+      setSource(id, sourceOf(m));
     } else if (m.t === "pong") roundTrips[id] = Math.max(0, performance.now() - Number(m.at));
     else if (m.t === "signal") void guests.get(id)?.way?.receive(m.signal);
     else if (m.t === "no direct") { guests.get(id)?.stuck?.("No direct connection"); guests.get(id)?.blame?.theirs(m.network, m.heard); }
@@ -148,13 +149,13 @@ async function openRoom(name: string) {
             if (m.version !== VERSION) { link.send({ t: "old page" }); setTimeout(link.close, 2000); return; }
             if (guests.size + 1 >= MAX_MEMBERS) return link.send({ t: "full" });
             id = next++; if (next > 255) next = 2;
-            const guestName = cleanName(m.name), melody = m.melody === true, token = crypto.randomUUID();
-            link.send({ t: "welcome", version: VERSION, id, token, direct: directRoom, server: directRoom && m.direct === true ? ownServer : undefined, members: [{ id: 1, name, melody: isMelody() }, ...[...guests].map(([id, g]) => ({ id, name: g.name, melody: members.get(id)?.melody }))] });
+            const guestName = cleanName(m.name), token = crypto.randomUUID();
+            link.send({ t: "welcome", version: VERSION, id, token, direct: directRoom, server: directRoom && m.direct === true ? ownServer : undefined, members: [{ id: 1, name, ...mySource() }, ...[...guests].map(([id, g]) => ({ id, name: g.name, ...sourceOf(members.get(id)) }))] });
             const guest: Guest = { name: guestName, link, token, tor: !(directRoom && m.direct === true), askedAt: -Infinity };
             guests.set(id, guest);
-            everyone({ t: "joined", id, name: guestName, melody }, id);
+            everyone({ t: "joined", id, name: guestName, ...sourceOf(m) }, id);
             if (!guest.tor) goDirect(id, guest);
-            addMember(id, guestName, melody);
+            addMember(id, guestName, sourceOf(m));
           } else if (m.t === "pictures") {
             const owner = guests.get(Number(m.id));
             if (!owner || owner.token !== m.token) return link.close();
@@ -182,7 +183,7 @@ async function openRoom(name: string) {
     setTimeout(() => fail(new Error("Tor did not publish the address in 7 minutes")), 420_000);
   });
   myId = 1;
-  announce = () => everyone({ t: "source", id: 1, melody: isMelody() });
+  announce = () => everyone({ t: "source", id: 1, ...mySource() });
   watchers = () => [...guests.values()].flatMap(g => picturesTo(g) ?? []);
   sound.onPacket = packet => { for (const g of guests.values()) if (talks(g)) main(g).sound(1, packet); };
   setInterval(() => { everyone({ t: "ping", at: performance.now(), roundTrips, direct: [...directIds], waiting: [...guests].flatMap(([id, g]) => talks(g) ? [] : id) }); }, 3000);
@@ -218,8 +219,8 @@ async function enterRoom(client: any, name: string, address: string, attempts: n
     const takePicture = (from: number, packet: Uint8Array) => members.get(from)?.screen.play(packet);
     const takeWish = (m: Message) => { if (m.t === "whole picture") { camera?.wholePicture(); if (m.slow) camera?.slowDown(); } };
     const takeMessage = (m: Message) => {
-      if (m.t === "joined") addMember(Number(m.id), cleanName(m.name), m.melody === true);
-      if (m.t === "source") setMelody(Number(m.id), m.melody === true);
+      if (m.t === "joined") addMember(Number(m.id), cleanName(m.name), sourceOf(m));
+      if (m.t === "source") setSource(Number(m.id), sourceOf(m));
       if (m.t === "left") removeMember(Number(m.id));
       if (m.t === "signal") void way?.receive(m.signal);
       if (m.t === "no direct" && way) { stuck("No direct connection"); blame.theirs(m.network, m.heard); }
@@ -294,7 +295,7 @@ async function enterRoom(client: any, name: string, address: string, attempts: n
           showRoom(name, address);
           throughTor = !directRoom || choseTor || m.direct !== true;
           if (!throughTor) goDirect(chooseServer(m.server));
-          for (const other of m.members) addMember(Number(other.id), cleanName(other.name), other.melody === true);
+          for (const other of m.members) addMember(Number(other.id), cleanName(other.name), sourceOf(other));
           sound.onPacket = packet => { if (direct || throughTor) main().sound(myId, packet); };
           watchers = () => [direct?.[1] ?? (throughTor ? pictures : undefined)].flatMap(link => link ?? []);
           void openPictures(String(m.token));
@@ -307,16 +308,16 @@ async function enterRoom(client: any, name: string, address: string, attempts: n
         if (!direct) over();
       }
     });
-    announce = () => main().send({ t: "source", melody: isMelody() });
-    host.send({ t: "hello", version: VERSION, name, melody: isMelody(), direct: directRoom && !choseTor });
+    announce = () => main().send({ t: "source", ...mySource() });
+    host.send({ t: "hello", version: VERSION, name, ...mySource(), direct: directRoom && !choseTor });
   });
 }
 
 // ---- microphone and camera -----------------------------------------------------------
 const source = $<HTMLSelectElement>("source"), cameraList = $<HTMLSelectElement>("camera");
-let used = "", announce = () => {};
+let used = "", muted = false, announce = () => {};
 let camera: Camera | undefined, cameraRequest = 0, watchers: () => Link[] = () => [];
-const isMelody = () => used === "melody";
+const mySource = (): Source => ({ melody: used === "melody", muted });
 const deviceError = (e: any, device: string) => e?.name === "NotAllowedError" ? `The ${device} is not allowed. Allow it in the browser.`
   : e?.name === "NotFoundError" || e?.name === "OverconstrainedError" ? `This ${device} was not found.`
   : e?.name === "NotReadableError" ? `The ${device} is busy in another program.` : reason(e);
@@ -385,26 +386,30 @@ function makeCard(name: string, me = false) {
   state.className = "state"; state.textContent = me ? "Your sound" : "Waiting for sound…";
   quality.className = "quality";
   const way = document.createElement("span"); way.className = "way";
-  card.append(avatar, picture, title, state, way, quality);
+  const mark = document.createElement("span"); mark.className = "muted"; mark.title = "Muted"; mark.setAttribute("role", "img"); mark.setAttribute("aria-label", "Muted");
+  mark.innerHTML = `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M6 11a6 6 0 0 0 12 0M12 17v4M4 3l16 18"/></svg>`;
+  card.append(mark, avatar, picture, title, state, way, quality);
   $("members").append(card);
   return card;
 }
-function addMember(id: number, name: string, melody: boolean) {
+function addMember(id: number, name: string, source: Source) {
   if (!Number.isInteger(id) || id === myId || members.has(id) || members.size >= MAX_MEMBERS) return;
   const card = makeCard(name), goOn = document.createElement("button");
   goOn.className = "go-on"; goOn.textContent = "Continue through Tor"; goOn.hidden = true; goOn.onclick = () => offers.get(id)?.();
   card.querySelector(".way")!.after(goOn);
   const player = sound.createPlayer();
   const screen = createScreen(card.querySelector("canvas")!, player.delay, visible => { if (visible) card.dataset.video = ""; else delete card.dataset.video; });
-  members.set(id, { id, name, melody, direct: false, card, screen, player }); log(`${name} is in the room`);
+  members.set(id, { id, name, ...source, direct: false, card, screen, player }); log(`${name} is in the room`);
   showWays();
 }
-function setMelody(id: number, melody: boolean) {
+function setSource(id: number, source: Source) {
   const member = members.get(id); if (!member) return;
-  member.melody = melody; refresh(member);
+  Object.assign(member, source); refresh(member);
 }
 function showMySource() {
-  if (myCard) myCard.querySelector(".state")!.textContent = isMelody() ? "Your melody, no voice" : "Your microphone";
+  if (!myCard) return;
+  myCard.toggleAttribute("data-muted", muted);
+  myCard.querySelector(".state")!.textContent = muted ? "Muted, others do not hear you" : mySource().melody ? "Your melody, no voice" : "Your microphone";
 }
 const describe = (p?: { width: number; height: number; fps: number; kbps: number }) => p ? `${p.width}×${p.height} · ${p.fps} pictures/s · ${p.kbps} kbit/s` : "";
 function showMyPicture() { myCard!.querySelector(".quality")!.textContent = describe(camera?.stats()); }
@@ -414,6 +419,7 @@ function removeMember(id: number) {
   showWays();
 }
 function refresh(member: Member) {
+  member.card.toggleAttribute("data-muted", member.muted);
   member.card.querySelector(".quality")!.textContent = describe(member.screen.stats());
   member.card.querySelector(".way")!.textContent = member.direct ? wayName(member.id) : notes.get(member.id) ?? notes.get(myId) ?? (waitingIds.has(member.id) ? "Not connected yet" : "Through Tor");
   member.card.querySelector<HTMLElement>(".go-on")!.hidden = !offers.has(member.id);
@@ -423,7 +429,7 @@ function refresh(member: Member) {
   // Half of each round trip to the room, one packet, and what waits in the buffer.
   const way = ((roundTrips[member.id] ?? 0) + (roundTrips[myId] ?? 0)) / 2;
   const lost = silentMs > 5000;
-  state.textContent = lost ? "No sound arrives…" : `${member.melody ? "Melody, no voice" : "Microphone"} · delay ${((way + 60 + bufferMs) / 1000).toFixed(1)} s · breaks ${breaks}`;
+  state.textContent = lost ? "No sound arrives…" : `${member.muted ? "Muted" : member.melody ? "Melody, no voice" : "Microphone"} · delay ${((way + 60 + bufferMs) / 1000).toFixed(1)} s · breaks ${breaks}`;
   state.dataset.tone = lost ? "bad" : "good";
 }
 // The parts of the delay, so that it is clear which one is to blame.
@@ -452,7 +458,7 @@ let myCard: HTMLElement | undefined;
 function showRoom(name: string, address: string) {
   status("");
   if (myCard) return;
-  $("enter").hidden = true; $("room").hidden = false;
+  $("enter").hidden = $("about").hidden = true; $("room").hidden = false;
   $<HTMLInputElement>("invite").value = location.protocol === "file:" ? address : `${location.href.split("#")[0]}#${address}`;
   if (directRoom) $<HTMLInputElement>("invite").value += DIRECT_MARK;
   $("controls").before($("devices"));
@@ -561,7 +567,7 @@ $("copy").onclick = async () => {
   $("copy").textContent = "Copied"; setTimeout(() => { $("copy").textContent = "Copy"; }, 1500);
 };
 $("mute").onclick = () => {
-  const muted = sound.toggleMute();
+  muted = sound.toggleMute(); showMySource(); announce();
   $("mute").textContent = muted ? "Unmute" : "Mute"; $("mute").setAttribute("aria-pressed", String(muted));
 };
 $("leave").onclick = () => { history.replaceState(null, "", location.href.split("#")[0]); location.reload(); };
