@@ -8,13 +8,14 @@ import { createScreen, openCamera, PICTURE_OFF, type Camera, type Screen } from 
 // The member who opens the room publishes an .onion address, the others connect to it, and the room passes everything on to the
 // rest. Pictures have a second connection with its own path through Tor, so that they do not hold up the voice.
 // In a direct room a guest who agreed to it also gets a WebRTC connection to the room, which then carries everything.
-// Without that agreement no WebRTC starts, so no one learns an IP address. If it does not open or breaks, Tor goes on.
-const VERSION = 3; // raise it when pages of different versions stop understanding each other
+// Without that agreement no WebRTC starts, so no one learns an IP address. Until it opens, that guest and the room exchange only
+// messages, no sound and no pictures. If it does not open, either of the two may choose to go on through Tor.
+const VERSION = 4; // raise it when pages of different versions stop understanding each other
 const MAX_MEMBERS = 5;
 const ADDRESS = /^[a-z2-7]{56}$/, DIRECT_MARK = ".direct";
 
 type Member = { id: number; name: string; melody: boolean; direct: boolean; card: HTMLElement; player: Player; screen: Screen };
-type Guest = { name: string; link: Link; token: string; pictures?: Link; direct?: [Link, Link]; way?: ReturnType<typeof createDirect>; blame?: ReturnType<typeof createBlame>; askedAt: number };
+type Guest = { name: string; link: Link; token: string; tor: boolean; pictures?: Link; direct?: [Link, Link]; way?: ReturnType<typeof createDirect>; blame?: ReturnType<typeof createBlame>; stuck?(text: string): void; askedAt: number };
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const members = new Map<number, Member>();
@@ -36,7 +37,10 @@ function status(text: string, waiting = false, hint = "") {
 // ---- way of the connection --------------------------------------------------------
 let directRoom = false, directIds = new Set<number>(); // guests connected to the room directly
 const notes = new Map<number, string>();
-const TRYING = "Through Tor, trying a direct connection…";
+const TRYING = "Connecting directly, no sound until then…";
+let waitingIds = new Set<number>(); // guests without a direct connection who have not gone on through Tor
+const offers = new Map<number, () => void>(); // members to whom the direct connection did not open, and how to go on through Tor
+let choseTor = false; // so that a guest who enters again after a break is not asked again
 const lines = new Map<number, LineStats>(); // direct lines of this page: to the guests, or of a guest to the room (1)
 const nameOf = (id: number) => members.get(id)?.name ?? `member ${id}`;
 const isDirect = (id: number) => [id, myId].every(i => i === 1 || directIds.has(i));
@@ -56,7 +60,8 @@ async function openRoom(name: string) {
   const service = client.host(crypto.getRandomValues(new Uint8Array(32)), 80);
   const guests = new Map<number, Guest>();
   let next = 2;
-  const main = (g: Guest) => g.direct?.[0] ?? g.link, picturesTo = (g: Guest) => g.direct?.[1] ?? g.pictures;
+  const main = (g: Guest) => g.direct?.[0] ?? g.link, talks = (g: Guest) => g.tor || !!g.direct;
+  const picturesTo = (g: Guest) => g.direct?.[1] ?? (g.tor ? g.pictures : undefined);
   const everyone = (m: Message, except?: number) => { for (const [id, g] of guests) if (id !== except) main(g).send(m); };
   const askWholePicture = (id: number, slow: boolean) => {
     const guest = guests.get(id), link = guest && picturesTo(guest); if (!link || performance.now() - guest.askedAt < 2000) return;
@@ -68,7 +73,7 @@ async function openRoom(name: string) {
   const startPictures = (to: number) => { camera?.wholePicture(); for (const other of guests.keys()) if (other !== to) askWholePicture(other, false); };
   const takeSound = (id: number, packet: Uint8Array) => {
     members.get(id)?.player.play(packet);
-    for (const [other, g] of guests) if (other !== id) main(g).sound(id, packet);
+    for (const [other, g] of guests) if (other !== id && talks(g)) main(g).sound(id, packet);
   };
   const takePicture = (id: number, packet: Uint8Array) => { members.get(id)?.screen.play(packet); passPicture(id, packet); };
   const takeMessage = (id: number, m: Message) => {
@@ -78,26 +83,37 @@ async function openRoom(name: string) {
       setMelody(id, melody);
     } else if (m.t === "pong") roundTrips[id] = Math.max(0, performance.now() - Number(m.at));
     else if (m.t === "signal") void guests.get(id)?.way?.receive(m.signal);
-    else if (m.t === "no direct") { notes.set(id, "Through Tor, a direct connection did not open"); guests.get(id)?.blame?.theirs(m.network); showWays(); }
+    else if (m.t === "no direct") { guests.get(id)?.stuck?.("No direct connection"); guests.get(id)?.blame?.theirs(m.network, m.heard); }
+    else if (m.t === "tor") throughTor(id);
+  };
+  const throughTor = (id: number) => {
+    const guest = guests.get(id); if (!guest || guest.tor) return;
+    guest.tor = true; offers.delete(id); notes.delete(id); log(`${nameOf(id)}: going on through Tor`); showWays();
+    if (!guest.direct) { guest.pictures?.restart(); startPictures(id); }
   };
   const leave = (id: number) => {
     const guest = guests.get(id); if (!guest) return;
     guests.delete(id); guest.way?.stop();
     for (const link of [guest.link, guest.pictures, ...guest.direct ?? []]) link?.close();
-    delete roundTrips[id]; lines.delete(id); directIds.delete(id); notes.delete(id);
+    delete roundTrips[id]; lines.delete(id); directIds.delete(id); notes.delete(id); offers.delete(id);
     everyone({ t: "left", id }); removeMember(id);
   };
   const goDirect = (id: number, guest: Guest) => {
-    const blame = guest.blame = createBlame(() => nameOf(id), text => { log(`Direct, ${nameOf(id)}: WHO IS IN THE WAY: ${text}`); notes.set(id, `Through Tor: ${text}`); });
-    const failed = (why: string, network?: Network) => { log(`Direct, ${nameOf(id)}: failed, ${why}`); guest.link.send({ t: "no direct", network }); notes.set(id, `Through Tor: ${why}`); blame.mine(network); showWays(); };
+    const stuck = guest.stuck = (text: string) => {
+      if (guest.tor || guest.direct) return;
+      notes.set(id, text); offers.set(id, () => { guest.link.send({ t: "tor" }); throughTor(id); }); showWays();
+    };
+    const blame = guest.blame = createBlame(() => nameOf(id), (text, packets) => { log(`Direct, ${nameOf(id)}: WHO IS IN THE WAY: ${text}`); if (packets) log(`Direct, ${nameOf(id)}: ${packets}`); stuck(`No direct connection: ${text}`); });
+    const failed = (why: string, network?: Network, heard?: boolean) => { log(`Direct, ${nameOf(id)}: failed, ${why}`); guest.link.send({ t: "no direct", network, heard }); stuck(`No direct connection: ${why}`); blame.mine(network, heard); };
     const lost = () => {
       if (!guest.direct) return;
       const old = guest.direct; guest.direct = undefined; for (const link of old) link.close();
       if (!guests.has(id)) return;
       if (!guest.link.alive()) return leave(id);
-      log(`Direct, ${nameOf(id)}: broke, back to Tor`); lines.delete(id);
-      directIds.delete(id); notes.set(id, TRYING); blame.reset(); showWays();
-      guest.pictures?.restart(); startPictures(id);
+      log(`Direct, ${nameOf(id)}: broke, trying again`); lines.delete(id); directIds.delete(id); blame.reset();
+      if (guest.tor) { guest.pictures?.restart(); startPictures(id); }
+      else { notes.set(id, TRYING); members.get(id)?.screen.hide(); passPicture(id, PICTURE_OFF); }
+      showWays();
       setTimeout(() => { if (guests.has(id)) void guest.way?.call(); }, 3000);
     };
     guest.way = createDirect(signal => guest.link.send({ t: "signal", signal }), {
@@ -108,7 +124,7 @@ async function openRoom(name: string) {
           createLink(pictures, { message() {}, picture: (_, packet) => takePicture(id, packet), end: lost })
         ];
         log(`Direct, ${nameOf(id)}: OPEN`);
-        directIds.add(id); notes.delete(id); showWays(); startPictures(id);
+        directIds.add(id); notes.delete(id); offers.delete(id); showWays(); startPictures(id);
       },
       log: text => log(`Direct, ${nameOf(id)}: ${text}`), stats: stats => lines.set(id, stats),
       failed,
@@ -132,17 +148,17 @@ async function openRoom(name: string) {
             id = next++; if (next > 255) next = 2;
             const guestName = cleanName(m.name), melody = m.melody === true, token = crypto.randomUUID();
             link.send({ t: "welcome", version: VERSION, id, token, direct: directRoom, members: [{ id: 1, name, melody: isMelody() }, ...[...guests].map(([id, g]) => ({ id, name: g.name, melody: members.get(id)?.melody }))] });
-            const guest: Guest = { name: guestName, link, token, askedAt: -Infinity };
+            const guest: Guest = { name: guestName, link, token, tor: !(directRoom && m.direct === true), askedAt: -Infinity };
             guests.set(id, guest);
             everyone({ t: "joined", id, name: guestName, melody }, id);
-            if (directRoom && m.direct === true) goDirect(id, guest);
+            if (!guest.tor) goDirect(id, guest);
             addMember(id, guestName, melody);
           } else if (m.t === "pictures") {
             const owner = guests.get(Number(m.id));
             if (!owner || owner.token !== m.token) return link.close();
             picturesOf = Number(m.id);
             const old = owner.pictures; owner.pictures = link; old?.close();
-            if (!owner.direct) startPictures(picturesOf);
+            if (owner.tor && !owner.direct) startPictures(picturesOf);
           }
         },
         sound(_, packet) { if (id) takeSound(id, packet); },
@@ -166,8 +182,8 @@ async function openRoom(name: string) {
   myId = 1;
   announce = () => everyone({ t: "source", id: 1, melody: isMelody() });
   watchers = () => [...guests.values()].flatMap(g => picturesTo(g) ?? []);
-  sound.onPacket = packet => { for (const g of guests.values()) main(g).sound(1, packet); };
-  setInterval(() => { everyone({ t: "ping", at: performance.now(), roundTrips, direct: [...directIds] }); }, 3000);
+  sound.onPacket = packet => { for (const g of guests.values()) if (talks(g)) main(g).sound(1, packet); };
+  setInterval(() => { everyone({ t: "ping", at: performance.now(), roundTrips, direct: [...directIds], waiting: [...guests].flatMap(([id, g]) => talks(g) ? [] : id) }); }, 3000);
   showRoom(name, service.address.replace(/\.onion$/, ""));
 }
 
@@ -184,9 +200,18 @@ async function enterRoom(client: any, name: string, address: string, attempts: n
     catch (e) { if (attempt >= attempts) throw new Error(`The room was not found: ${reason(e)}`); await pause(3000); }
   }
   await new Promise<void>((ok, fail) => {
-    let inside = false, full = false, pictures: Link | undefined, direct: [Link, Link] | undefined, way: ReturnType<typeof createDirect> | undefined;
+    let inside = false, full = false, throughTor = true, pictures: Link | undefined, direct: [Link, Link] | undefined, way: ReturnType<typeof createDirect> | undefined;
     const main = () => direct?.[0] ?? host;
-    const blame = createBlame(() => nameOf(1), text => { log(`Direct, room: WHO IS IN THE WAY: ${text}`); notes.set(myId, `Through Tor: ${text}`); });
+    const goOn = () => {
+      if (throughTor) return;
+      throughTor = choseTor = true; offers.clear(); notes.delete(myId); log("Going on through Tor"); showWays();
+      if (!direct) { pictures?.restart(); camera?.wholePicture(); }
+    };
+    const stuck = (text: string) => {
+      if (throughTor || direct) return;
+      notes.set(myId, text); offers.set(1, () => { host.send({ t: "tor" }); goOn(); }); showWays();
+    };
+    const blame = createBlame(() => nameOf(1), (text, packets) => { log(`Direct, room: WHO IS IN THE WAY: ${text}`); if (packets) log(`Direct, room: ${packets}`); stuck(`No direct connection: ${text}`); });
     const takeSound = (from: number, packet: Uint8Array) => members.get(from)?.player.play(packet);
     const takePicture = (from: number, packet: Uint8Array) => members.get(from)?.screen.play(packet);
     const takeWish = (m: Message) => { if (m.t === "whole picture") { camera?.wholePicture(); if (m.slow) camera?.slowDown(); } };
@@ -195,8 +220,10 @@ async function enterRoom(client: any, name: string, address: string, attempts: n
       if (m.t === "source") setMelody(Number(m.id), m.melody === true);
       if (m.t === "left") removeMember(Number(m.id));
       if (m.t === "signal") void way?.receive(m.signal);
-      if (m.t === "no direct" && way) { notes.set(myId, "Through Tor, a direct connection did not open"); blame.theirs(m.network); showWays(); }
+      if (m.t === "no direct" && way) { stuck("No direct connection"); blame.theirs(m.network, m.heard); }
+      if (m.t === "tor") goOn();
       if (m.t === "ping") {
+        waitingIds = new Set((Array.isArray(m.waiting) ? m.waiting : []).map(Number));
         roundTrips = m.roundTrips ?? {}; main().send({ t: "pong", at: m.at });
         directIds = new Set((Array.isArray(m.direct) ? m.direct : []).map(Number)); if (direct) directIds.add(myId); else directIds.delete(myId);
         showWays();
@@ -223,22 +250,23 @@ async function enterRoom(client: any, name: string, address: string, attempts: n
       }
     };
     const goDirect = () => {
-      const failed = (why: string, network?: Network) => { log(`Direct, room: failed, ${why}`); host.send({ t: "no direct", network }); notes.set(myId, `Through Tor: ${why}`); blame.mine(network); showWays(); };
+      const failed = (why: string, network?: Network, heard?: boolean) => { log(`Direct, room: failed, ${why}`); host.send({ t: "no direct", network, heard }); stuck(`No direct connection: ${why}`); blame.mine(network, heard); };
       const lost = () => {
         if (!direct) return;
         const old = direct; direct = undefined; for (const link of old) link.close();
         if (!inside) return;
         if (!host.alive()) return over();
-        log("Direct, room: broke, back to Tor"); lines.clear();
-        directIds.delete(myId); notes.set(myId, TRYING); blame.reset(); showWays();
-        pictures?.restart(); camera?.wholePicture();
+        log("Direct, room: broke, trying again"); lines.clear(); directIds.delete(myId); blame.reset();
+        if (throughTor) { pictures?.restart(); camera?.wholePicture(); }
+        else { notes.set(myId, TRYING); for (const m of members.values()) m.screen.hide(); }
+        showWays();
       };
       way = createDirect(signal => host.send({ t: "signal", signal }), {
         open([voice, shown]) {
           if (!inside) return;
           direct = [createLink(voice, { message: takeMessage, sound: takeSound, end: lost }), createLink(shown, { message: takeWish, picture: takePicture, end: lost })];
           log("Direct, room: OPEN");
-          directIds.add(myId); notes.delete(myId); showWays(); camera?.wholePicture();
+          directIds.add(myId); notes.delete(myId); offers.clear(); showWays(); camera?.wholePicture();
         },
         log: text => log(`Direct, room: ${text}`), stats: stats => lines.set(1, stats),
         failed,
@@ -249,7 +277,7 @@ async function enterRoom(client: any, name: string, address: string, attempts: n
     const over = () => {
       if (!inside) return;
       inside = false; way?.stop(); pictures?.close(); for (const link of direct ?? []) link.close();
-      sound.onPacket = undefined; watchers = () => []; directIds.clear(); notes.clear(); lines.clear();
+      sound.onPacket = undefined; watchers = () => []; directIds.clear(); waitingIds.clear(); notes.clear(); offers.clear(); lines.clear();
       for (const id of [...members.keys()]) removeMember(id);
       status("The connection broke. Entering again…", true);
       void enterRoom(client, name, address, 8).catch(() => status("The room is gone. Ask for a new link."));
@@ -262,10 +290,11 @@ async function enterRoom(client: any, name: string, address: string, attempts: n
         if (m.t === "welcome" && !inside) {
           inside = true; myId = Number(m.id);
           showRoom(name, address);
-          if (directRoom && m.direct === true) goDirect();
+          throughTor = !directRoom || choseTor || m.direct !== true;
+          if (!throughTor) goDirect();
           for (const other of m.members) addMember(Number(other.id), cleanName(other.name), other.melody === true);
-          sound.onPacket = packet => main().sound(myId, packet);
-          watchers = () => [direct?.[1] ?? pictures].flatMap(link => link ?? []);
+          sound.onPacket = packet => { if (direct || throughTor) main().sound(myId, packet); };
+          watchers = () => [direct?.[1] ?? (throughTor ? pictures : undefined)].flatMap(link => link ?? []);
           void openPictures(String(m.token));
           ok();
         } else if (inside) takeMessage(m);
@@ -277,7 +306,7 @@ async function enterRoom(client: any, name: string, address: string, attempts: n
       }
     });
     announce = () => main().send({ t: "source", melody: isMelody() });
-    host.send({ t: "hello", version: VERSION, name, melody: isMelody(), direct: directRoom });
+    host.send({ t: "hello", version: VERSION, name, melody: isMelody(), direct: directRoom && !choseTor });
   });
 }
 
@@ -350,7 +379,9 @@ function makeCard(name: string, me = false) {
 }
 function addMember(id: number, name: string, melody: boolean) {
   if (!Number.isInteger(id) || id === myId || members.has(id) || members.size >= MAX_MEMBERS) return;
-  const card = makeCard(name);
+  const card = makeCard(name), goOn = document.createElement("button");
+  goOn.className = "go-on"; goOn.textContent = "Continue through Tor"; goOn.hidden = true; goOn.onclick = () => offers.get(id)?.();
+  card.querySelector(".way")!.after(goOn);
   const player = sound.createPlayer();
   const screen = createScreen(card.querySelector("canvas")!, player.delay, visible => { if (visible) card.dataset.video = ""; else delete card.dataset.video; });
   members.set(id, { id, name, melody, direct: false, card, screen, player }); log(`${name} is in the room`);
@@ -372,7 +403,8 @@ function removeMember(id: number) {
 }
 function refresh(member: Member) {
   member.card.querySelector(".quality")!.textContent = describe(member.screen.stats());
-  member.card.querySelector(".way")!.textContent = member.direct ? "Direct connection" : notes.get(member.id) ?? notes.get(myId) ?? "Through Tor";
+  member.card.querySelector(".way")!.textContent = member.direct ? "Direct connection" : notes.get(member.id) ?? notes.get(myId) ?? (waitingIds.has(member.id) ? "Not connected yet" : "Through Tor");
+  member.card.querySelector<HTMLElement>(".go-on")!.hidden = !offers.has(member.id);
   const state = member.card.querySelector<HTMLElement>(".state")!;
   const { bufferMs, breaks, silentMs } = member.player.stats();
   if (silentMs === Infinity) return;

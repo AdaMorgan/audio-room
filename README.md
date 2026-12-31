@@ -3,7 +3,8 @@
 Voice, camera and files between browsers through Tor. Everything runs inside the tab: nothing to install and no server.
 
 - **Room**: https://adamorgan.github.io/audio-room/. The creator's tab is the room, others come by a link. The sound and the picture
-  go through Tor. If both sides agree, they go directly over WebRTC: faster, but the members see each other's IP addresses.
+  go through Tor. If both sides agree, they go directly over WebRTC: faster, but the members see each other's IP addresses. Tor then
+  only introduces the two sides. If the direct connection does not open, the page says why and offers to continue through Tor.
 - **File page**: `out/files.html`, one file that opens from the disk. The tab shares a file at an `.onion` address, and another tab
   or Tor Browser downloads it.
 

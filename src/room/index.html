@@ -38,6 +38,7 @@
   .way { font-size: 14px; color: var(--dim); } .way:empty { display: none; }
   .quality { font-size: 14px; color: var(--dim); } .quality:empty { display: none; }
   .state { font-size: 14px; color: var(--dim); } .state[data-tone=good] { color: var(--accent); } .state[data-tone=bad] { color: var(--bad); }
+  .go-on { margin-top: 8px; padding: 8px 12px; font-size: 14px; white-space: normal; }
   .bar { display: flex; gap: 8px; }
   .top { display: flex; justify-content: space-between; align-items: start; gap: 12px; }
   #debug { background: #0f1115; border: 1px solid var(--line); border-radius: 10px; margin: 0 16px 24px; height: 420px; display: flex; flex-direction: column; font: 13px/1.5 ui-monospace, Consolas, monospace; }
@@ -71,13 +72,13 @@
     <div id="opening">
       <label for="connection">Connection of the new room</label>
       <select id="connection"><option value="tor">Through Tor: hides IP addresses, slower</option><option value="direct">Direct: faster, shows IP addresses</option></select>
-      <p class="hint" id="direct-hint" hidden>You and each guest will see each other's IP address, and so will the STUN servers of Cloudflare and Google. With a VPN for the whole computer it is the address of the VPN. A VPN extension of the browser does not hide yours. If a VPN or a router does not let a direct connection through, that guest stays on Tor.</p>
+      <p class="hint" id="direct-hint" hidden>You and each guest will see each other's IP address, and so will the STUN servers of Cloudflare and Google, and of Nextcloud if the connection fails. With a VPN for the whole computer it is the address of the VPN. A VPN extension of the browser does not hide yours. If a direct connection does not open, the page says why and offers to continue through Tor.</p>
       <button id="open" class="main">Open a room</button>
     </div>
     <label for="code">Room link</label>
     <div class="row"><input id="code" type="text" autocomplete="off" spellcheck="false"><button id="join">Join</button></div>
     <div id="direct-choice" hidden>
-      <p class="warn">This room offers a direct connection. It is faster, but the member who opened the room will see your IP address, and so will the STUN servers of Cloudflare and Google. With a VPN for the whole computer it is the address of the VPN. A VPN extension of the browser does not hide yours.</p>
+      <p class="warn">This room offers a direct connection. It is faster, but the member who opened the room will see your IP address, and so will the STUN servers of Cloudflare and Google, and of Nextcloud if the connection fails. With a VPN for the whole computer it is the address of the VPN. A VPN extension of the browser does not hide yours. If a direct connection does not open, the page says why and offers to continue through Tor.</p>
       <div class="bar"><button id="join-direct">Join directly</button><button id="join-tor">Join through Tor</button></div>
     </div>
   </section>

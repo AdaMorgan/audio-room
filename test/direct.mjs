@@ -1,4 +1,4 @@
-// npm test, or node test/direct.mjs [direct|break|mixed|tor|blocked|granted] [android]: calls on the real page. Tor is replaced by a pipe and STUN is removed, so nothing leaves the machine.
+// npm test, or node test/direct.mjs [direct|break|mixed|tor|blocked|lost|granted] [android]: calls on the real page. Tor is replaced by a pipe and STUN is removed, so nothing leaves the machine.
 import { readFileSync } from "node:fs"; import { createServer } from "node:http"; import { build } from "esbuild"; import { chromium } from "playwright-core";
 const here = import.meta.dirname, root = here + "/..";
 const js = async (entry, alias) => (await build({ entryPoints: [root + "/src/room/" + entry], bundle: true, write: false, format: "iife", alias, absWorkingDir: root })).outputFiles[0].text;
@@ -12,7 +12,10 @@ const only = process.argv[2]; const scenario = async (name, mode, run) => { if (
   await context.addInitScript(mode => {
     const RTC = window.RTCPeerConnection; window.pcs = 0;
     window.RTCPeerConnection = class extends RTC { constructor() { super({ iceServers: [] }); top.postMessage("pc", "*"); }
-      get localDescription() { const d = super.localDescription; return mode === "blocked" && d ? { type: d.type, sdp: d.sdp.replace(/^a=candidate.*\r\n/gm, "") } : d; } };
+      get localDescription() { const d = super.localDescription; return mode === "blocked" && d ? { type: d.type, sdp: d.sdp.replace(/^a=candidate.*\r\n/gm, "") } : d; }
+      // "lost": both sides send to a port where no one listens
+      setRemoteDescription(d) { return super.setRemoteDescription(mode === "lost" ? { type: d.type, sdp: d.sdp.replace(/^(a=candidate:(?:\S+ ){5})\d+/gm, (_, start) => start + 59999) } : d); }
+      addIceCandidate(c) { return super.addIceCandidate(mode === "lost" && c?.candidate ? { ...c, candidate: c.candidate.replace(/^(candidate:(?:\S+ ){5})\d+/, (_, start) => start + 59999) } : c); } };
     if (window !== top) return;
     window.made = 0; addEventListener("message", e => { if (e.data === "pc") window.made++; });
     const real = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
@@ -37,8 +40,8 @@ await Promise.all([
   }),
   scenario("break", "direct", async ({ enter, cards, until, invite }) => {
     const a = await enter("", "#open", "Anna"), b = await enter(await invite(a), "#join-direct", "Max"); await until(b, "Direct connection", "opened", 20000); await b.waitForTimeout(3000);
-    await b.evaluate(() => document.querySelector("iframe").remove()); await until(a, "Through Tor", "falls back to Tor", 25000);
-    await until(b, "delay.*pictures", "picture is back on the guest", 8000); await until(a, "Direct connection.*pictures", "direct again", 25000); console.log("     after the break:", await cards(a), await cards(b));
+    await b.evaluate(() => document.querySelector("iframe").remove()); await until(a, "no sound until then", "does not go on through Tor by itself", 25000);
+    await until(a, "Direct connection.*pictures", "direct again", 25000); await until(b, "Direct connection.*pictures", "guest too", 8000); console.log("     after the break:", await cards(a), await cards(b));
   }),
   scenario("mixed", "direct", async ({ enter, cards, until, invite }) => {
     const a = await enter("", "#open", "Anna"), link = await invite(a), b = await enter(link, "#join-tor", "Tora"), c = await enter(link, "#join-direct", "Max"); await until(c, ".", "in", 9000);
@@ -51,12 +54,19 @@ await Promise.all([
     check(await a.evaluate(() => made) + await b.evaluate(() => made) === 0, "tor: no WebRTC at all"); console.log("     tor:", await cards(b));
   }),
   scenario("blocked", "blocked", async ({ enter, until, invite, cards }) => {
-    const a = await enter("", "#open", "Anna"), b = await enter(await invite(a), "#join-direct", "Max"); await until(b, "Through Tor.*pictures", "call works meanwhile", 15000);
-    await until(a, "YOUR side: its public address.*and the side of Max", "room says it did not open", 70000); await until(b, "YOUR side: its public address.*and the side of Anna.*pictures", "guest too", 15000); console.log("     blocked:", await cards(a), await cards(b));
+    const a = await enter("", "#open", "Anna"), b = await enter(await invite(a), "#join-direct", "Max"); await until(b, "Waiting for sound.*Connecting directly", "guest waits", 15000);
+    await until(a, "YOUR side: its public address.*and the side of Max", "room says it did not open", 70000); await until(b, "YOUR side: its public address.*and the side of Anna", "guest too", 15000); await b.waitForTimeout(3000);
+    check([...await cards(a), ...await cards(b)].every(x => /Waiting for sound/.test(x) && !/pictures/.test(x)), "blocked: nothing goes through Tor before the choice"); await b.click(".go-on"); console.log("     blocked:", await cards(b));
+    for (const p of [a, b]) { await until(p, "delay.*Through Tor.*pictures", "goes on through Tor after the choice", 15000); check(!await p.isVisible(".go-on"), "blocked: button is gone"); }
+    await b.evaluate(() => killTor()); await b.waitForTimeout(6000); await until(b, "delay.*Through Tor", "stays on Tor after entering again", 25000); check(!/attempt 1[^]*Entering again[^]*attempt 1/.test(await b.evaluate(() => document.getElementById("debug-log").innerText)), "blocked: is not asked again");
+  }),
+  scenario("lost", "lost", async ({ enter, until, invite }) => {
+    const a = await enter("", "#open", "Anna"), b = await enter(await invite(a), "#join-direct", "Max"); await until(a, "No direct connection: YOUR side", "room says why", 80000); await until(b, "No direct connection: YOUR side", "guest too", 15000); await b.waitForTimeout(2000);
+    for (const [p, other] of [[a, "Max"], [b, "Anna"]]) { const text = await p.evaluate(() => document.getElementById("debug-log").innerText); check(text.includes(`packets from ${other} do NOT reach you, your packets do NOT reach ${other}`), "lost: log says which way", text.split("\n").slice(-4).join(" / ")); check(/attempt 2: test packets: sent [1-9]\d*, answered 0, came from the other side 0/.test(text), "lost: log counts the packets", text.match(/test packets.*/g)?.join(" / ")); }
   })
   , scenario("granted", "granted", async ({ context, enter, until, invite, cards }) => {
     await context.grantPermissions(["microphone", "camera"], { origin: url.slice(0, -1) }); const a = await enter("", "#open", "Anna"), b = await enter(await invite(a), "#join-direct", "Max");
-    await until(a, "could bypass a VPN.*pictures", "refuses when addresses past the VPN are visible", 20000); await until(b, "the side of Anna: .*could bypass a VPN", "guest learns whose side it is", 5000); console.log("     granted:", await cards(a), await cards(b));
+    await until(a, "could bypass a VPN", "refuses when addresses past the VPN are visible", 20000); await until(b, "the side of Anna: .*could bypass a VPN", "guest learns whose side it is", 5000); await a.click(".go-on"); for (const p of [a, b]) await until(p, "delay.*Through Tor.*pictures", "goes on through Tor when the room chooses it", 15000); console.log("     granted:", await cards(a), await cards(b));
   })
 ]);
 console.log(bad ? `${bad} FAILED` : "ALL PASSED"); server.close(); process.exit(bad ? 1 : 0);

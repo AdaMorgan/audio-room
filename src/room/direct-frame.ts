@@ -23,20 +23,25 @@ async function checkPrivacy() {
 addEventListener("message", ({ ports: [port] }) => {
   if (!port) return;
   let peer: ReturnType<typeof createPeer> | undefined, channels: RTCDataChannel[] = [], over = false, lostAt: ReturnType<typeof setTimeout> | undefined;
-  const end = (event: "failed" | "closed", network?: string) => { if (!over) { over = true; port.postMessage({ event, network }); } };
+  const end = (event: "failed" | "closed", network?: string, heard?: boolean) => { if (!over) { over = true; port.postMessage({ event, network, heard }); } };
   // The first attempt is followed by another one, so only the last one takes the time to look for the cause.
   let last = false;
   const failed = async () => {
     const { natLocal, natRemote } = peer!.nats(); note(`no way through. Here: ${natLocal}. There: ${natRemote}`);
-    const network = last ? await examine() : undefined;
-    if (!channels.every(c => c.readyState === "open")) end("failed", network); // it may have opened meanwhile
+    const { sent, answered, received, heard } = await peer!.checks();
+    note(`test packets: sent ${sent}, answered ${answered}, came from the other side ${received}`);
+    if (peer!.sameAddress()) note("both sides have the same public address: one router or one provider, which may not connect its own users to each other");
+    if (peer!.states.some(s => /\/(connected|completed)$/.test(s))) note("a way was found, but the encrypted connection did not start on it");
+    const result = last ? await examine() : undefined;
+    if (result?.silent.length) note(`check servers without an answer: ${result.silent.join(", ")}`);
+    if (!channels.every(c => c.readyState === "open")) end("failed", result?.network, heard); // it may have opened meanwhile
   };
   const note = (text: string) => port.postMessage({ event: "log", text });
   // Numbers for the debug panel: kinds of addresses, never the addresses.
   let dropped = 0, sentBefore = 0, countedAt = 0;
   const counting = setInterval(async () => {
     if (over) return clearInterval(counting);
-    if (peer?.pc.connectionState !== "connected") return;
+    if (peer?.pc.connectionState !== "connected") return void peer?.checks();
     const { path, rttMs } = await peer.path(), stats = [...((await peer.pc.getStats()) as any).values()].find((s: any) => s.type === "transport") as any, time = performance.now(), sent = stats?.bytesSent ?? 0;
     port.postMessage({ event: "stats", stats: { path, rttMs, kbps: countedAt ? Math.round((sent - sentBefore) * 8 / (time - countedAt)) : 0, voiceQueue: channels[VOICE]!.bufferedAmount, pictureQueue: channels[1]!.bufferedAmount, dropped } });
     sentBefore = sent; countedAt = time;

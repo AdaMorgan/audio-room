@@ -15,23 +15,32 @@ export function blame(mine: Network | undefined, theirs: Network | undefined, na
   const guilty = (why: typeof SURE) => sides.flatMap(([who, n]) => n && why[n] ? `${who}: ${why[n]}` : []).join("; and ");
   if (guilty(SURE)) return guilty(SURE);
   if (!mine || !theirs) return;
-  const unclear = sides.flatMap(([who, n]) => n === "unsure" ? `only one of two check servers answered on ${who}` : n === "unknown" ? `${who} did not say, its page may be old` : []);
+  const unclear = sides.flatMap(([who, n]) => n === "unsure" ? `only one of three check servers answered on ${who}` : n === "unknown" ? `${who} did not say, its page may be old` : []);
   return guilty(LIKELY) || `not clear: ${unclear.join(", ") || "both networks look fine, but a firewall on either side may still drop the traffic"}`;
 }
+// Which way the test packets were lost. A side has heard the other one when at least one packet came from it.
+export function lostWay(iHeard: boolean | undefined, theyHeard: boolean | undefined, name: string): string {
+  const here = iHeard === undefined ? "" : `packets from ${name} ${iHeard ? "reach you" : "do NOT reach you"}`;
+  const there = theyHeard === undefined ? "" : `your packets ${theyHeard ? "reach" : "do NOT reach"} ${name}`;
+  return [here, there].filter(Boolean).join(", ");
+}
 // Collects both reports; the one from the other side comes through Tor and is checked.
-export function createBlame(name: () => string, show: (text: string) => void) {
-  let mine: Network | undefined, theirs: Network | undefined;
-  const tell = () => { const text = blame(mine, theirs, name()); if (text) show(text); };
+export function createBlame(name: () => string, show: (text: string, packets: string) => void) {
+  let mine: Network | undefined, theirs: Network | undefined, iHeard: boolean | undefined, theyHeard: boolean | undefined;
+  const tell = () => { const text = blame(mine, theirs, name()); if (text) show(text, lostWay(iHeard, theyHeard, name())); };
   return {
-    mine(network?: Network) { if (network) { mine = network; tell(); } },
-    theirs(network: unknown) { theirs = ["fine", "changes", "split", "unsure", "none", "guard", "no webrtc"].includes(network as string) ? network as Network : "unknown"; tell(); },
-    reset() { mine = theirs = undefined; }
+    mine(network?: Network, heard?: boolean) { if (network) { mine = network; iHeard = heard; tell(); } },
+    theirs(network: unknown, heard?: unknown) {
+      theirs = ["fine", "changes", "split", "unsure", "none", "guard", "no webrtc"].includes(network as string) ? network as Network : "unknown";
+      theyHeard = typeof heard === "boolean" ? heard : undefined; tell();
+    },
+    reset() { mine = theirs = iHeard = theyHeard = undefined; }
   };
 }
 type Streams = [any, any];
 type Watcher = { log(text: string): void; stats(stats: LineStats): void };
 
-function openFrame(on: { open(streams: Streams): void; failed(network: Network): void; closed(): void } & Watcher) {
+function openFrame(on: { open(streams: Streams): void; failed(network?: Network, heard?: boolean): void; closed(): void } & Watcher) {
   const frame = document.createElement("iframe"), { port1: port, port2 } = new MessageChannel();
   const asked = new Map<number, { ok(result: any): void; fail(e: Error): void }>();
   const inbox = [0, 1].map(() => ({ parts: [] as (Uint8Array | null)[], wake: undefined as (() => void) | undefined }));
@@ -59,7 +68,7 @@ function openFrame(on: { open(streams: Streams): void; failed(network: Network):
     else if (m.event === "log") on.log(m.text);
     else if (m.event === "stats") on.stats(m.stats);
     else if (m.event === "open") on.open([stream(0), stream(1)]);
-    else if (m.event === "failed") { close(); on.failed(m.network); }
+    else if (m.event === "failed") { close(); on.failed(m.network, m.heard); }
     else if (m.event === "closed") { close(); on.closed(); }
     else { const waiting = asked.get(m.reply); asked.delete(m.reply); if (m.error) waiting?.fail(Object.assign(new Error(m.error), { network: m.network })); else waiting?.ok(m.result); }
   };
@@ -76,7 +85,7 @@ function openFrame(on: { open(streams: Streams): void; failed(network: Network):
 }
 
 // Some NATs let a connection through only when their own side starts it, so the second attempt goes the other way.
-export function createDirect(send: (signal: Signal) => void, on: { open(streams: Streams): void; failed(reason: string, network?: Network): void; closed(): void } & Watcher) {
+export function createDirect(send: (signal: Signal) => void, on: { open(streams: Streams): void; failed(reason: string, network?: Network, heard?: boolean): void; closed(): void } & Watcher) {
   let frame: ReturnType<typeof openFrame> | undefined, attempt = 0, stopped = false;
   function begin(number: number, iCall: boolean) {
     frame?.close(); attempt = number;
@@ -84,7 +93,7 @@ export function createDirect(send: (signal: Signal) => void, on: { open(streams:
     const mine = frame = openFrame({
       log: text => on.log(`attempt ${number}: ${text}`), stats: on.stats,
       open(streams) { if (frame === mine) on.open(streams); },
-      failed(network) { if (frame !== mine || stopped) return; if (number === 1) { if (!iCall) void call(2); } else on.failed("no way through", network); },
+      failed(network, heard) { if (frame !== mine || stopped) return; if (number === 1) { if (!iCall) void call(2); } else on.failed("no way through", network, heard); },
       closed() { if (frame === mine && !stopped) on.closed(); }
     });
     return mine;

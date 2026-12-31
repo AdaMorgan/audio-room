@@ -2,21 +2,23 @@ const STUN = ["stun:stun.cloudflare.com:3478", "stun:stun.l.google.com:19302"];
 
 // Which kind of network this side has, asked after a failure. Unlike nat() below it also asks each server alone: a port that looks
 // stable proves nothing when only one of them answered. People let the servers above past their VPN, and then these see another
-// address than the other side does, so a server that no one has on such a list is asked too.
+// address than the other side does, so a server that no one has on such a list is asked too. Two answers of three are enough.
 const OTHER_STUN = "stun:stun.nextcloud.com:443";
-export async function examine(ms = 4000): Promise<"fine" | "changes" | "split" | "unsure" | "none"> {
+export async function examine(ms = 4000): Promise<{ network: "fine" | "changes" | "split" | "unsure" | "none"; silent: string[] }> {
   const gather = (urls: string[]) => new Promise<string[]>(ok => {
     const pc = new RTCPeerConnection({ iceServers: [{ urls }] }), seen = new Set<string>();
     pc.onicecandidate = ({ candidate: c }) => { if (c?.type === "srflx") seen.add(`${c.address} ${c.port}`); };
     pc.createDataChannel(""); void pc.createOffer().then(offer => pc.setLocalDescription(offer)).catch(() => {});
     setTimeout(() => { pc.close(); ok([...seen]); }, ms);
   });
-  const [other, ...found] = await Promise.all([[OTHER_STUN], STUN, ...STUN.map(url => [url])].map(gather));
-  if (!found.flat().length) return "none";
+  const servers = [...STUN, OTHER_STUN];
+  const found = await Promise.all([servers, ...servers.map(url => [url])].map(gather)), alone = found.slice(1);
+  const silent = servers.filter((_, i) => !alone[i]!.length).map(url => url.split(":")[1]!);
+  if (!found.flat().length) return { network: "none", silent };
   const hosts = (list: string[]) => new Set(list.filter(a => !a.includes(":")).map(a => a.split(" ")[0]));
-  const usual = hosts(found.flat()); if (usual.size && [...hosts(other!)].some(h => !usual.has(h))) return "split";
-  const usesIPv4 = found.flat().some(a => !a.includes(":")), [both, ...each] = found.map(l => l.filter(a => a.includes(":") !== usesIPv4));
-  return both!.length > 1 ? "changes" : each.every(l => l.length) ? "fine" : "unsure";
+  const usual = hosts(alone.slice(0, -1).flat()); if (usual.size && [...hosts(alone.at(-1)!)].some(h => !usual.has(h))) return { network: "split", silent };
+  const usesIPv4 = found.flat().some(a => !a.includes(":")), [together, ...each] = found.map(l => l.filter(a => a.includes(":") !== usesIPv4));
+  return { network: together!.length > 1 ? "changes" : each.filter(l => l.length).length > 1 ? "fine" : "unsure", silent };
 }
 
 // A WebRTC connection between two browsers without a relay.
@@ -49,8 +51,19 @@ export function createPeer() {
     }, 3000);
   }
 
+  // Every few seconds the browser sends a check to the other side and answers its checks. A pair that gave up disappears from the
+  // statistics, so its last numbers are kept. Firefox does not count what it receives: then `heard` stays undefined.
+  const pairs = new Map<string, { sent: number; answered: number; received?: number }>();
+  async function checks() {
+    for (const s of ((await pc.getStats()) as any).values()) if (s.type === "candidate-pair") pairs.set(s.id, { sent: s.requestsSent ?? 0, answered: s.responsesReceived ?? 0, received: s.requestsReceived });
+    const all = [...pairs.values()], sum = (of: "sent" | "answered" | "received") => all.reduce((n, p) => n + (p[of] ?? 0), 0);
+    const [sent, answered, received] = [sum("sent"), sum("answered"), sum("received")], counted = all.some(p => p.received !== undefined);
+    return { sent, answered, received: counted ? received : "unknown", heard: answered + received > 0 ? true : sent && counted ? false : undefined };
+  }
+
   return {
-    pc, states,
+    pc, states, checks,
+    sameAddress() { const [mine, other] = [pc.localDescription, pc.remoteDescription].map(d => publicAddresses(d?.sdp).map(([ip]) => ip)); return mine!.some(ip => other!.includes(ip)); },
     nats: () => ({ natLocal: nat(pc.localDescription?.sdp), natRemote: nat(pc.remoteDescription?.sdp) }),
 
     async offer() {
@@ -82,12 +95,12 @@ export function createPeer() {
   };
 }
 
-// Two STUN servers see one port behind an endpoint-independent NAT and two ports behind an address-dependent one.
+const publicAddresses = (sdp?: string) => (sdp?.match(/^a=candidate:.* typ srflx.*$/gm) ?? []).map(line => line.split(" ").slice(4, 6) as [string, string]);
+
+// Two STUN servers see one port behind an endpoint-independent NAT and two ports behind an address-dependent one. One port may also
+// mean that only one server answered.
 function nat(sdp?: string) {
   const seen: Record<string, Set<string>> = { IPv4: new Set(), IPv6: new Set() };
-  for (const line of sdp?.match(/^a=candidate:.* typ srflx.*$/gm) ?? []) {
-    const [, , , , ip, port] = line.split(" ");
-    seen[ip!.includes(":") ? "IPv6" : "IPv4"]!.add(ip + " " + port);
-  }
-  return Object.entries(seen).filter(([, s]) => s.size).map(([f, s]) => `${f} ${s.size > 1 ? "port changes" : "port is stable"}`).join(", ") || "no public address";
+  for (const [ip, port] of publicAddresses(sdp)) seen[ip.includes(":") ? "IPv6" : "IPv4"]!.add(ip + " " + port);
+  return Object.entries(seen).filter(([, s]) => s.size).map(([f, s]) => `${f} ${s.size > 1 ? "port changes" : "one port seen"}`).join(", ") || "no public address";
 }
