@@ -176,8 +176,8 @@ export async function createSound(source: string, processing: Processing) {
 
     createPlayer() {
       const node = new AudioWorkletNode(context, "player", { numberOfInputs: 0, outputChannelCount: [1] });
-      const out = new AnalyserNode(context, { fftSize: 1024 });
-      node.connect(out).connect(context.destination);
+      const out = new AnalyserNode(context, { fftSize: 1024 }), volume = new GainNode(context);
+      node.connect(out).connect(volume).connect(context.destination); // the level is measured before the volume
       let state = { queued: 0, breaks: 0, target: 0, lost: 0 }, last = -Infinity, delay = 0, delayAt = -Infinity, newest = -1;
       node.port.onmessage = ({ data }) => {
         state = data;
@@ -210,9 +210,11 @@ export async function createSound(source: string, processing: Processing) {
         // Between the clock of the speaker and the moment it is heard here. Undefined while there is no sound.
         delay: () => performance.now() - delayAt < 3000 ? delay : undefined,
         setDirect(direct: boolean) { node.port.postMessage({ direct, start: RATE * (direct ? DIRECT_BUFFER : TOR_BUFFER) }); },
+        // 1 is as it came. A little gradually, or every step would click.
+        setVolume(value: number) { volume.gain.setTargetAtTime(value, context.currentTime, 0.02); },
         level: () => levelOf(out),
         stats: () => ({ bufferMs: state.queued / RATE * 1000, targetMs: state.target / RATE * 1000, speakersMs: (context.outputLatency || 0) * 1000, breaks: state.breaks, lost: state.lost, silentMs: performance.now() - last }),
-        stop() { node.port.postMessage(null); node.disconnect(); out.disconnect(); if (decoder.state !== "closed") decoder.close(); }
+        stop() { node.port.postMessage(null); node.disconnect(); out.disconnect(); volume.disconnect(); if (decoder.state !== "closed") decoder.close(); }
       };
     }
   };

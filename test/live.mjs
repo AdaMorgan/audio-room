@@ -21,7 +21,7 @@ const open = async (name, hash = "") => {
       setInterval(() => { const on = ac.currentTime > EVERY && ac.currentTime % EVERY < LONG; g.fillStyle = on ? "#fff" : "#123"; g.fillRect(0, 0, 640, 360); g.fillStyle = "#c33"; g.fillRect((i++ * 4) % 640, 20, 60, 40); }, 16);
       return k.captureStream(30); } } });
     window.outs = []; const connect = AudioNode.prototype.connect;
-    AudioNode.prototype.connect = function (to, ...rest) { if (to instanceof AudioDestinationNode && this instanceof AnalyserNode) outs.push(this); return connect.call(this, to, ...rest); };
+    AudioNode.prototype.connect = function (to, ...rest) { if (this instanceof AnalyserNode) outs.push(this); return connect.call(this, to, ...rest); };
   });
   await page.addInitScript(noStun); await page.goto(url + hash); await page.fill("#name", name); await page.selectOption("#camera", ""); return page;
 };

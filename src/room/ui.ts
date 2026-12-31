@@ -413,12 +413,24 @@ function makeCard(name: string, me = false) {
   $("members").append(card);
   return card;
 }
+// How loud each member is here, in percent. By name, because a member who enters again after a break gets another id.
+// ponytail: two members with one name share the starting volume. Give members a lasting id if that matters.
+const volumes = new Map<string, number>();
+function makeVolume(name: string, player: Player) {
+  const label = document.createElement("label"), text = document.createElement("span"), slider = document.createElement("input");
+  label.className = "volume"; slider.type = "range"; slider.max = "200"; slider.step = "5"; slider.value = String(volumes.get(name) ?? 100);
+  slider.setAttribute("aria-label", `Volume of ${name}`);
+  const apply = () => { const percent = Number(slider.value); volumes.set(name, percent); player.setVolume(percent / 100); text.textContent = `Volume ${percent}%`; };
+  slider.oninput = apply; apply();
+  label.append(text, slider);
+  return label;
+}
 function addMember(id: number, name: string, source: Source) {
   if (!Number.isInteger(id) || id === myId || members.has(id) || members.size >= MAX_MEMBERS) return;
   const card = makeCard(name), goOn = document.createElement("button");
   goOn.className = "go-on"; goOn.textContent = "Continue through Tor"; goOn.hidden = true; goOn.onclick = () => offers.get(id)?.();
   card.querySelector(".way")!.after(goOn);
-  const player = sound.createPlayer();
+  const player = sound.createPlayer(); card.append(makeVolume(name, player));
   const screen = createScreen(card.querySelector("canvas")!, player.delay, visible => { if (visible) card.dataset.video = ""; else delete card.dataset.video; });
   members.set(id, { id, name, ...source, direct: false, card, screen, player }); log(`${name} is in the room`);
   showWays();

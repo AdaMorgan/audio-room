@@ -1,4 +1,4 @@
-// npm test, or node test/direct.mjs [direct|break|mixed|tor|blocked|lost|relay|invite|settings|granted] [android]: calls on the real page. Tor is replaced by a pipe and STUN is removed, so nothing leaves the machine.
+// npm test, or node test/direct.mjs [direct|break|mixed|tor|blocked|lost|relay|invite|settings|volume|granted] [android]: calls on the real page. Tor is replaced by a pipe and STUN is removed, so nothing leaves the machine.
 import { readFileSync } from "node:fs"; import { createServer } from "node:http"; import { build } from "esbuild"; import { chromium } from "playwright-core"; import { startTurn } from "./turn-server.mjs";
 const here = import.meta.dirname, root = here + "/..";
 const js = async (entry, alias) => (await build({ entryPoints: [root + "/src/room/" + entry], bundle: true, write: false, format: "iife", alias, absWorkingDir: root })).outputFiles[0].text;
@@ -20,6 +20,10 @@ const only = process.argv[2]; const scenario = async (name, mode, run) => { if (
     if (window !== top) return;
     window.made = 0; addEventListener("message", e => { if (e.data === "pc") window.made++; });
     const setUp = AudioEncoder.prototype.configure; AudioEncoder.prototype.configure = function (c) { window.voiceRate = c.bitrate; return setUp.call(this, c); };
+    window.outs = []; const connect = AudioNode.prototype.connect; AudioNode.prototype.connect = function (to, ...rest) { if (to instanceof AudioDestinationNode) outs.push(this); return connect.call(this, to, ...rest); };
+    // The loudest sample that goes to the speakers from each of the last players, over 4 seconds. The made-up microphone beeps every second.
+    window.loud = async count => { const probes = outs.slice(-count).map(o => { const p = new AnalyserNode(o.context, { fftSize: 32768 }); connect.call(o, p); return p; }), part = new Float32Array(32768), peaks = probes.map(() => 0);
+      for (let i = 0; i < 8; i++) { await new Promise(r => setTimeout(r, 500)); probes.forEach((p, k) => { p.getFloatTimeDomainData(part); if (i) peaks[k] = Math.max(peaks[k], ...part.subarray(-24000)); }); } return peaks; };
     const real = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
     navigator.mediaDevices.getUserMedia = async c => { if (c.audio) (window.asked ??= []).push(c.audio); if (!c.video?.width) return real(c); const k = Object.assign(document.createElement("canvas"), { width: c.video.width.ideal, height: c.video.height.ideal }), g = k.getContext("2d"); let i = 0;
       setInterval(() => { for (let n = 0; n < 40; n++) { g.fillStyle = `hsl(${(i * 3 + n * 9) % 360} 60% 50%)`; g.fillRect((n * 97 + i * 4) % k.width, (n * 61) % k.height, 90, 60); } i++; }, 33); return k.captureStream(30); };
@@ -112,6 +116,14 @@ await Promise.all([
     check(await b.waitForFunction(() => voiceRate === 64000, null, { timeout: 30000 }).then(() => true, () => false), "settings: high sound again when that guest has left"); // a closed tab is noticed after a while
     const d = await context.newPage(); await d.goto(url); check(await d.evaluate(() => ["noise", "echo", "gain"].map(id => document.getElementById(id).checked).join() + ["sound-quality", "picture-size", "picture-fps"].map(id => document.getElementById(id).value).join()) === "false,true,falsehigh,320,10", "settings: remembered");
     await d.setViewportSize({ width: 430, height: 1150 }); await settings(d); await d.screenshot({ path: root + "/out/look-settings.png" });
+  })
+  , scenario("volume", "tor", async ({ enter, until, invite }) => {
+    const a = await enter("", "#open", "Anna"), link = await invite(a), b = await enter(link, "#join", "Tora"), c = await enter(link, "#join", "Max"); await until(b, "delay", "everyone is in", 20000);
+    const slider = name => `[aria-label='Volume of ${name}']`, shown = () => b.$$eval(".volume", l => l.map(x => x.textContent).join()); check(await b.$$eval("#members li", l => l.filter(x => x.querySelector(".volume")).length) === 2, "volume: everyone but me has a slider");
+    const before = await b.evaluate(() => loud(2)); check(before.every(x => x > 0.01), "volume: both are heard", before.map(x => x.toFixed(3)).join());
+    await b.fill(slider("Anna"), "0"); await b.fill(slider("Max"), "200"); const after = await b.evaluate(() => loud(2)); check(after[0] < 0.0005 && after[1] > before[1] * 1.5, "volume: one is silent, the other is louder", after.map(x => x.toFixed(3)).join()); check(await shown() === "Volume 0%,Volume 200%", "volume: numbers are shown", await shown());
+    check(await a.$$eval(".volume", l => l.map(x => x.textContent).join()) === "Volume 100%,Volume 100%", "volume: changes only here"); await b.screenshot({ path: root + "/out/look-volume.png", fullPage: true });
+    await b.evaluate(() => killTor()); await b.waitForTimeout(5000); await until(b, "delay", "in again after a break", 20000); check(await shown() === "Volume 0%,Volume 200%", "volume: stays after a break", await shown()); const again = await b.evaluate(() => loud(2)); check(again[0] < 0.0005 && again[1] > 0.01, "volume: and works", again.map(x => x.toFixed(3)).join());
   })
   , scenario("granted", "granted", async ({ context, enter, until, invite, cards }) => {
     await context.grantPermissions(["microphone", "camera"], { origin: url.slice(0, -1) }); const a = await enter("", "#open", "Anna"), b = await enter(await invite(a), "#join-direct", "Max");
