@@ -1,7 +1,7 @@
 // Records, compresses, decompresses and plays sound. Knows nothing about the network.
 const RATE = 48_000;
 const PACKET_MS = 60;
-const VOICE = 24_000, MUSIC = 64_000; // bits per second
+const VOICE = 24_000, SCREEN_THROUGH_TOR = 32_000, MUSIC = 64_000; // bits per second. With MUSIC through Tor the pictures stopped and the voice broke more often.
 const PACKET = RATE * PACKET_MS / 1000;
 const TOR_BUFFER = 0.4, DIRECT_BUFFER = 0.12; // seconds of sound kept in reserve
 
@@ -144,12 +144,15 @@ export async function createSound(source: string, processing: Processing) {
     },
     error: e => console.error(e)
   });
-  let bitrate = 0;
-  const setBitrate = (wanted: number) => {
+  let bitrate = 0, direct = false, high = false, screen: MediaStreamAudioSourceNode | undefined;
+  // The sound of a screen goes past the mute button, and leaves some room for the voice on top of it.
+  const screenVolume = new GainNode(context, { gain: 0.7 }); screenVolume.connect(recorder);
+  const setBitrate = () => {
+    const wanted = direct && (high || screen) ? MUSIC : screen ? SCREEN_THROUGH_TOR : VOICE;
     if (wanted === bitrate) return;
     encoder.configure({ codec: "opus", sampleRate: RATE, numberOfChannels: 1, bitrate: bitrate = wanted, opus: { frameDuration: PACKET_MS * 1000 } } as AudioEncoderConfig);
   };
-  setBitrate(VOICE);
+  setBitrate();
   let time = 0, start = Infinity;
   recorder.port.onmessage = ({ data }) => {
     // When the recording began. Messages come late, never early, so the earliest guess is the best; it moves slowly after the clocks.
@@ -174,7 +177,14 @@ export async function createSound(source: string, processing: Processing) {
       current = next; next.node.connect(mute);
     },
     level: () => levelOf(meter),
-    setHigh(high: boolean) { setBitrate(high ? MUSIC : VOICE); },
+    // Whether everyone who listens is connected directly, and whether the member wants the best sound then.
+    setQuality(allDirect: boolean, best: boolean) { direct = allDirect; high = best; setBitrate(); },
+    // Sends the sound of a shared screen together with the voice. Undefined, or a screen without sound, ends it.
+    setScreen(mediaStream: MediaStream | undefined) {
+      screen?.disconnect(); screen = undefined;
+      if (mediaStream?.getAudioTracks().length) { screen = new MediaStreamAudioSourceNode(context, { mediaStream }); screen.connect(screenVolume); }
+      setBitrate();
+    },
     // Silence is still sent, so an observer cannot tell who is speaking and the buffers do not run dry.
     toggleMute() { mute.gain.value = mute.gain.value ? 0 : 1; return !mute.gain.value; },
     // "" is the default device. Only for browsers where canChooseSpeakers is true.

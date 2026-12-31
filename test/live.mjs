@@ -15,13 +15,15 @@ const open = async (name, hash = "") => {
     const EVERY = 3, LONG = 0.3; let ac, clap;
     const start = () => { if (ac) return; ac = new AudioContext(); void ac.resume(); clap = new GainNode(ac, { gain: 0 }); const o = new OscillatorNode(ac, { frequency: 700 }); o.connect(clap); o.start();
       for (let k = 1; k < 200; k++) { clap.gain.setValueAtTime(0.4, k * EVERY); clap.gain.setValueAtTime(0, k * EVERY + LONG); } };
-    Object.defineProperty(navigator, "mediaDevices", { value: { addEventListener() {}, enumerateDevices: async () => [], getUserMedia: async c => { start();
+    Object.defineProperty(navigator, "mediaDevices", { value: { addEventListener() {}, enumerateDevices: async () => [], getSupportedConstraints: () => ({}), getUserMedia: async c => { start();
       if (!c.video) { const d = new MediaStreamAudioDestinationNode(ac); clap.connect(d); return d.stream; }
       const k = Object.assign(document.createElement("canvas"), { width: 640, height: 360 }), g = k.getContext("2d"); let i = 0;
       setInterval(() => { const on = ac.currentTime > EVERY && ac.currentTime % EVERY < LONG; g.fillStyle = on ? "#fff" : "#123"; g.fillRect(0, 0, 640, 360); g.fillStyle = "#c33"; g.fillRect((i++ * 4) % 640, 20, 60, 40); }, 16);
       return k.captureStream(30); },
       async getDisplayMedia() { const k = Object.assign(document.createElement("canvas"), { width: 1920, height: 1080 }), g = k.getContext("2d"); g.fillStyle = "#fff"; g.fillRect(0, 0, 1920, 1080); g.fillStyle = "#111"; g.font = "18px sans-serif"; for (let y = 0; y < 40; y++) g.fillText(`${y} The quick brown fox jumps over the lazy dog. `.repeat(4), 30, 40 + y * 26);
-        setInterval(() => { g.fillStyle = ac.currentTime > EVERY && ac.currentTime % EVERY < LONG ? "#fff" : "#123"; g.fillRect(810, 656, 300, 200); }, 16); return k.captureStream(30); } } });
+        setInterval(() => { g.fillStyle = ac.currentTime > EVERY && ac.currentTime % EVERY < LONG ? "#fff" : "#123"; g.fillRect(810, 656, 300, 200); }, 16);
+        // Its sound is a quiet noise, which takes the full rate and is not taken for a beep.
+        const noise = new AudioBuffer({ length: 96000, sampleRate: 48000 }), stream = k.captureStream(30), d = new MediaStreamAudioDestinationNode(ac); noise.copyToChannel(Float32Array.from({ length: 96000 }, () => Math.random() * 0.08 - 0.04), 0); const s = new AudioBufferSourceNode(ac, { buffer: noise, loop: true }); s.connect(d); s.start(); stream.addTrack(d.stream.getAudioTracks()[0]); return stream; } } });
     window.outs = []; const connect = AudioNode.prototype.connect;
     AudioNode.prototype.connect = function (to, ...rest) { if (this instanceof AnalyserNode) outs.push(this); return connect.call(this, to, ...rest); };
   });

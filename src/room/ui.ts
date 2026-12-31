@@ -51,7 +51,7 @@ const isDirect = (id: number) => [id, myId].every(i => i === 1 || directIds.has(
 function showWays() {
   for (const m of members.values()) if (m.direct !== isDirect(m.id)) { m.direct = !m.direct; m.player.setDirect(m.direct); }
   const allDirect = members.size > 0 && [...members.values()].every(m => m.direct);
-  camera?.setDirect(allDirect); camera?.setAv1([...members.values()].every(m => m.av1)); sound?.setHigh(allDirect && highSound);
+  camera?.setDirect(allDirect); camera?.setAv1([...members.values()].every(m => m.av1)); sound?.setQuality(allDirect, highSound);
   for (const m of members.values()) refresh(m);
 }
 
@@ -390,7 +390,8 @@ async function changeCamera() {
 // Shows a screen to everyone instead of the camera. Without a screen the camera comes back.
 async function share(screen: MediaStream | undefined) {
   for (const track of shared?.getTracks() ?? []) track.stop();
-  shared = screen;
+  shared = screen; sound.setScreen(screen);
+  $("share-hint").textContent = !shared || shared.getAudioTracks().length ? "" : "The others see your screen but do not hear its sound. To send the sound, share again and turn it on in the window of the browser. Not every browser can do it.";
   $("share").textContent = shared ? "Stop sharing" : "Share screen"; $("share").setAttribute("aria-pressed", String(!!shared));
   showMySource(); announce();
   await changeCamera();
@@ -401,7 +402,11 @@ shareButton.onclick = async () => {
   $("share-error").textContent = "";
   if (shared) return share(undefined);
   shareButton.disabled = true; // while the browser asks what to show
-  try { await share(await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: screenRate() } })); }
+  // The sound of the whole computer contains the voices of the others, who would hear themselves. Where the browser cannot leave out
+  // what this page plays, only the sound of another tab is offered.
+  const withoutUs = "restrictOwnAudio" in navigator.mediaDevices.getSupportedConstraints(), computer = withoutUs ? "include" : "exclude";
+  const asItIs = { echoCancellation: false, noiseSuppression: false, autoGainControl: false, restrictOwnAudio: true };
+  try { await share(await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: screenRate() }, audio: asItIs, systemAudio: computer, windowAudio: withoutUs ? "system" : "exclude" } as DisplayMediaStreamOptions)); }
   // The same error means "the member changed their mind", which needs no text, and "the system forbids it".
   catch (e: any) { if (e?.name !== "NotAllowedError" || /system/i.test(e.message)) $("share-error").textContent = deviceError(e, "screen"); }
   shareButton.disabled = false;
