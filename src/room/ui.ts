@@ -10,7 +10,7 @@ import { createScreen, openCamera, PICTURE_OFF, readsAv1, type Camera, type Limi
 // In a direct room a guest who agreed to it also gets a WebRTC connection to the room, which then carries everything.
 // Without that agreement no WebRTC starts, so no one learns an IP address. Until it opens, that guest and the room exchange only
 // messages, no sound and no pictures. If it does not open, either of the two may choose to go on through Tor.
-const VERSION = 4; // raise it when pages of different versions stop understanding each other
+const VERSION = 5; // raise it when pages of different versions stop understanding each other
 const MAX_MEMBERS = 5;
 const ADDRESS = /^[a-z2-7]{56}$/, DIRECT_MARK = ".direct";
 
@@ -375,7 +375,7 @@ async function changeCamera() {
   if (camera) { camera.stop(); camera = undefined; delete myCard.dataset.video; showMyPicture(); for (const link of watchers()) link.picture(myId, PICTURE_OFF); }
   if (!screen && wanted === "off") return;
   try {
-    const opened = await openCamera(screen ?? wanted, directRoom, limits, myCard.querySelector("video")!,
+    const opened = await openCamera(screen ?? wanted, directRoom, screen ? screenLimits : limits, myCard.querySelector("video")!,
       packet => { for (const link of watchers()) if (link.picture(myId, packet)) camera?.wholePicture(); },
       () => { if (mine === cameraRequest && screen) void share(undefined); else if (mine === cameraRequest) { cameraList.value = "off"; void changeCamera().then(() => { $("camera-error").textContent = "The camera was disconnected."; }); } });
     if (mine !== cameraRequest) return opened.stop();
@@ -401,7 +401,7 @@ shareButton.onclick = async () => {
   $("share-error").textContent = "";
   if (shared) return share(undefined);
   shareButton.disabled = true; // while the browser asks what to show
-  try { await share(await navigator.mediaDevices.getDisplayMedia({ video: { width: { max: 1920 }, height: { max: 1080 }, frameRate: { max: 15 } } })); }
+  try { await share(await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: screenRate() } })); }
   // The same error means "the member changed their mind", which needs no text, and "the system forbids it".
   catch (e: any) { if (e?.name !== "NotAllowedError" || /system/i.test(e.message)) $("share-error").textContent = deviceError(e, "screen"); }
   shareButton.disabled = false;
@@ -411,12 +411,14 @@ speakers.onchange = changeSpeakers;
 cameraList.onchange = () => { if (!shared) return changeCamera(); }; // otherwise the choice waits until the sharing ends
 
 // The settings below the lists. They work at once, also during a call, and are kept in this browser.
-const processing: Processing = { noiseSuppression: true, echoCancellation: true, autoGainControl: true }, limits: Limits = { width: 0, fps: 0 }, QUALITY_KEY = "sound and picture";
+const processing: Processing = { noiseSuppression: true, echoCancellation: true, autoGainControl: true }, limits: Limits = { width: 0, fps: 0 }, screenLimits: Limits = { width: 0, fps: 0 }, QUALITY_KEY = "sound and picture";
+const screenRate = () => ({ ideal: screenLimits.fps || 30 }); // how often the browser takes a picture of the screen
 let highSound = false;
-const checks = ["noise", "echo", "gain"].map(id => $<HTMLInputElement>(id)), choices = ["sound-quality", "picture-size", "picture-fps"].map(id => $<HTMLSelectElement>(id));
+const checks = ["noise", "echo", "gain"].map(id => $<HTMLInputElement>(id)), choices = ["sound-quality", "picture-size", "picture-fps", "screen-size", "screen-fps"].map(id => $<HTMLSelectElement>(id));
 function readQuality() {
   [processing.noiseSuppression, processing.echoCancellation, processing.autoGainControl] = checks.map(c => c.checked) as [boolean, boolean, boolean];
   highSound = choices[0]!.value === "high"; limits.width = Number(choices[1]!.value); limits.fps = Number(choices[2]!.value);
+  screenLimits.width = Number(choices[3]!.value); screenLimits.fps = Number(choices[4]!.value);
 }
 try {
   const saved = JSON.parse(localStorage.getItem(QUALITY_KEY) ?? "{}");
@@ -426,6 +428,7 @@ try {
 readQuality();
 $("quality").onchange = e => {
   readQuality(); showWays();
+  if (e.target === choices[4]) void shared?.getVideoTracks()[0]?.applyConstraints({ frameRate: screenRate() }).catch(() => {}); // then it stays as it was
   try { localStorage.setItem(QUALITY_KEY, JSON.stringify(Object.fromEntries([...checks.map(c => [c.id, c.checked]), ...choices.map(c => [c.id, c.value])]))); } catch { /* works for this visit only */ }
   if (checks.includes(e.target as HTMLInputElement) && source.value !== "melody") void changeSource(); // opens the microphone anew
 };
@@ -467,7 +470,9 @@ function addMember(id: number, name: string, source: Source) {
   goOn.className = "go-on"; goOn.textContent = "Continue through Tor"; goOn.hidden = true; goOn.onclick = () => offers.get(id)?.();
   card.querySelector(".way")!.after(goOn);
   const canvas = card.querySelector("canvas")!, full = document.createElement("button");
-  full.className = "full"; full.textContent = "Full screen"; full.hidden = !canvas.requestFullscreen; full.onclick = () => void canvas.requestFullscreen().catch(() => {});
+  full.className = "full"; full.textContent = "Full screen"; full.hidden = !canvas.requestFullscreen;
+  full.onclick = () => void (document.fullscreenElement ? document.exitFullscreen() : canvas.requestFullscreen()).catch(() => {});
+  canvas.onclick = () => { if (card.hasAttribute("data-screen") && !full.hidden) full.click(); };
   canvas.after(full);
   const player = sound.createPlayer(); card.append(makeVolume(name, player));
   const screen = createScreen(canvas, player.delay, visible => { if (visible) card.dataset.video = ""; else delete card.dataset.video; });

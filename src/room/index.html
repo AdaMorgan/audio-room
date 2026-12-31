@@ -38,8 +38,10 @@
   video.picture { transform: scaleX(-1); }
   li[data-video] .avatar { display: none; } li[data-video] .picture { display: block; }
   @media (min-width: 460px) { #members li[data-video] { grid-column: span 2; } }
-  li[data-screen] video.picture { transform: none; } li[data-screen] .picture { max-height: 80vh; object-fit: contain; } #members li[data-video][data-screen]:has(canvas) { grid-column: 1 / -1; order: -1; }
-  .full { display: none; } li[data-video][data-screen] .full { display: block; margin-top: 8px; padding: 8px 12px; font-size: 14px; } #members canvas:fullscreen { max-height: none; object-fit: contain; border-radius: 0; margin: 0; box-shadow: none; }
+  /* While someone shows a screen, the page takes the whole width of the window. */
+  main:has(li[data-screen][data-video] canvas) { max-width: none; }
+  li[data-screen] video.picture { transform: none; } li[data-screen] .picture { max-height: 90vh; object-fit: contain; } li[data-screen] canvas { cursor: zoom-in; } #members li[data-video][data-screen]:has(canvas) { grid-column: 1 / -1; order: -1; }
+  .full { display: none; } li[data-video][data-screen] .full { display: block; margin-top: 8px; padding: 8px 12px; font-size: 14px; } #members canvas:fullscreen { cursor: zoom-out; max-height: none; object-fit: contain; border-radius: 0; margin: 0; box-shadow: none; }
   #output { margin-top: 16px; }
   #opening .hint { margin-bottom: 16px; } #opening select { margin-bottom: 16px; } #opening:not([hidden]) { padding-top: 4px; }
   .way { font-size: 14px; color: var(--dim); } .way:empty { display: none; }
@@ -94,7 +96,12 @@
         <select id="picture-size"><option value="0">Auto: up to 1280×720 directly, 640×360 through Tor</option><option value="640">At most 640×360</option><option value="320">At most 320×180</option></select>
         <label for="picture-fps">Pictures per second</label>
         <select id="picture-fps"><option value="0">Auto: up to 30 directly, 15 through Tor</option><option value="15">At most 15</option><option value="10">At most 10</option></select>
-        <p class="hint">These are upper limits. When the network is slow, the page lowers the quality by itself so that the voice does not fall behind. A shared screen has no such limits.</p>
+        <p class="hint">These are upper limits. When the network is slow, the page lowers the quality by itself so that the voice does not fall behind.</p>
+        <label for="screen-size">Size of a shared screen</label>
+        <select id="screen-size"><option value="0">Auto: up to 1920×1080 directly, 1280×720 through Tor</option><option value="1280">1280×720</option><option value="1920">1920×1080</option><option value="2560">2560×1440</option><option value="3840">3840×2160</option></select>
+        <label for="screen-fps">Pictures per second of a shared screen</label>
+        <select id="screen-fps"><option value="0">Auto: up to 30 directly, 5 through Tor</option><option value="5">5</option><option value="15">15</option><option value="30">30</option><option value="60">60</option></select>
+        <p class="hint">What you choose is also sent through Tor, and there it may cause breaks in the voice. A screen is never made larger than it is. Large sizes with 60 pictures need a fast computer and a fast network, for you and for those who watch.</p>
       </details>
     </div>
     <div id="opening">
