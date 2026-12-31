@@ -1,5 +1,5 @@
 // node test/live.mjs [page url]: a call through the real Tor network, from site/ or from the given page. Also shows how far the picture is from the voice.
-// HOST_RULES is passed to the browser as --host-resolver-rules. The direct mode gets no STUN here. BRIDGE is the address of an own bridge for the guest.
+// HOST_RULES is passed to the browser as --host-resolver-rules. The direct mode gets no STUN here. BRIDGE is the address of an own bridge for the guest. With SCREEN=1 the guest shows a drawn screen instead of the camera.
 // Each member's drawn camera flashes white at the same moment as its made-up microphone beeps, every 3 seconds. The other side measures both.
 import { existsSync, readFileSync } from "node:fs"; import { createServer } from "node:http"; import { chromium } from "playwright-core";
 const site = import.meta.dirname + "/../site/", server = createServer((q, r) => { const f = site + (q.url.split("?")[0].slice(1) || "index.html"); if (q.url.includes("..") || !existsSync(f)) return r.writeHead(404).end(); r.setHeader("content-type", f.endsWith("html") ? "text/html" : "text/javascript"); r.end(readFileSync(f)); });
@@ -19,7 +19,9 @@ const open = async (name, hash = "") => {
       if (!c.video) { const d = new MediaStreamAudioDestinationNode(ac); clap.connect(d); return d.stream; }
       const k = Object.assign(document.createElement("canvas"), { width: 640, height: 360 }), g = k.getContext("2d"); let i = 0;
       setInterval(() => { const on = ac.currentTime > EVERY && ac.currentTime % EVERY < LONG; g.fillStyle = on ? "#fff" : "#123"; g.fillRect(0, 0, 640, 360); g.fillStyle = "#c33"; g.fillRect((i++ * 4) % 640, 20, 60, 40); }, 16);
-      return k.captureStream(30); } } });
+      return k.captureStream(30); },
+      async getDisplayMedia() { const k = Object.assign(document.createElement("canvas"), { width: 1920, height: 1080 }), g = k.getContext("2d"); g.fillStyle = "#fff"; g.fillRect(0, 0, 1920, 1080); g.fillStyle = "#111"; g.font = "18px sans-serif"; for (let y = 0; y < 40; y++) g.fillText(`${y} The quick brown fox jumps over the lazy dog. `.repeat(4), 30, 40 + y * 26);
+        setInterval(() => { g.fillStyle = ac.currentTime > EVERY && ac.currentTime % EVERY < LONG ? "#fff" : "#123"; g.fillRect(810, 656, 300, 200); }, 16); return k.captureStream(30); } } });
     window.outs = []; const connect = AudioNode.prototype.connect;
     AudioNode.prototype.connect = function (to, ...rest) { if (this instanceof AnalyserNode) outs.push(this); return connect.call(this, to, ...rest); };
   });
@@ -43,8 +45,10 @@ try {
   const a = await open("Maxim");  await a.click("#open"); await a.waitForFunction(() => !document.getElementById("room").hidden, null, { timeout: 180_000 }); log("room is open");
   const b = await open("Anna", "#" + (await a.inputValue("#invite")).split("#").pop()); b0 = b; if (process.env.BRIDGE) { await b.click("#advanced > summary"); await b.click("#own-bridge summary"); await b.fill("#bridge", process.env.BRIDGE); } await b.click("#join"); void Promise.all([a, b].map(p => p.waitForFunction(() => /Direct connection/.test(document.getElementById("members").textContent), null, { timeout: 1000 }).then(() => log("direct connection"), () => log("NO DIRECT CONNECTION"))));
   await Promise.all([a, b].map(p => p.waitForFunction(() => document.querySelector("#members li:not(:first-child)[data-video] .state[data-tone=good]"), null, { timeout: 180_000 }))); log("both see and hear");
+  if (process.env.SCREEN) { await b.click("#share"); await a.waitForFunction(() => document.querySelector("#members li[data-screen][data-video] canvas")?.width >= 1280, null, { timeout: 60_000 }).then(() => log("the screen has 1280 points across"), () => log("THE SCREEN STAYS SMALL")); await a.setViewportSize({ width: 1400, height: 1000 }); }
   await a.waitForTimeout(8000);
   const [x, y] = await Promise.all([measure(a, 36), measure(b, 36)]); log("Maxim gets Anna:", x); log("Anna gets Maxim:", y);
+  if (process.env.SCREEN) { log((await a.$$eval("#members li", l => l.map(x => x.innerText.replace(/\n+/g, " ")))).join(" | ")); await a.screenshot({ path: site + "../out/look-screen-tor.png" }); }
   log((await b.$$eval("#members li", l => l.map(x => x.innerText.replace(/\n+/g, " ")))).join(" | "));
 } catch (e) { log("FAILED", e.message.split("\n")[0]); for (const x of browser.contexts()) for (const p of x.pages()) console.log("   ", await p.textContent("#status"), await p.textContent("#camera-error"), (await p.$$eval("#members li", l => l.map(x => x.innerText.replace(/\n+/g, " ")))).join(" | ")); process.exitCode = 1; }
 for (const c of browser.contexts()) for (const p of c.pages()) { const text = await p.evaluate(() => document.getElementById("debug").innerText); console.log("addresses in the panel:", (text.replace(/\d\d:\d\d:\d\d/g, "").match(/\d+\.\d+\.\d+\.\d+|\.local|[a-z2-7]{56}|[0-9a-f]+:[0-9a-f]*:[0-9a-f]+:/gi) ?? []).length); if (p === b0 || process.exitCode) console.log(text); }

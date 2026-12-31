@@ -2,7 +2,7 @@ import { connectTor, defaultBridge, setBridge } from "#tor";
 import { log, showNow } from "./debug.ts";
 import { createBlame, createDirect, type LineStats, type Network } from "./direct.ts";
 import { createLink, type Link, type Message } from "./link.ts";
-import { createSound, type Player, type Processing } from "./sound.ts";
+import { canChooseSpeakers, createSound, type Player, type Processing } from "./sound.ts";
 import { createScreen, openCamera, PICTURE_OFF, type Camera, type Limits, type Screen } from "./video.ts";
 
 // The member who opens the room publishes an .onion address, the others connect to it, and the room passes everything on to the
@@ -14,7 +14,7 @@ const VERSION = 4; // raise it when pages of different versions stop understandi
 const MAX_MEMBERS = 5;
 const ADDRESS = /^[a-z2-7]{56}$/, DIRECT_MARK = ".direct";
 
-type Source = { melody: boolean; muted: boolean }; // what a member sends as the sound
+type Source = { melody: boolean; muted: boolean; sharing: boolean }; // what a member sends as the sound, and whether the picture is a screen
 type Member = Source & { id: number; name: string; direct: boolean; card: HTMLElement; player: Player; screen: Screen };
 type Guest = { name: string; link: Link; token: string; tor: boolean; pictures?: Link; direct?: [Link, Link]; way?: ReturnType<typeof createDirect>; blame?: ReturnType<typeof createBlame>; stuck?(text: string): void; askedAt: number };
 
@@ -22,7 +22,7 @@ const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getEleme
 const members = new Map<number, Member>();
 let myId = 0, roundTrips: Record<number, number> = {}, sound: Awaited<ReturnType<typeof createSound>>;
 
-const sourceOf = (m: any): Source => ({ melody: m?.melody === true, muted: m?.muted === true });
+const sourceOf = (m: any): Source => ({ melody: m?.melody === true, muted: m?.muted === true, sharing: m?.sharing === true });
 const cleanName = (name: unknown) => String(name ?? "").trim().slice(0, 32) || "Guest";
 const reason = (e: any) => String(e?.message ?? e).replace(/[a-z2-7]{56}(\.onion)?/g, "the room").slice(0, 160);
 const pause = (ms: number) => new Promise(ok => setTimeout(ok, ms));
@@ -100,7 +100,7 @@ async function openRoom(name: string) {
     guests.delete(id); guest.way?.stop();
     for (const link of [guest.link, guest.pictures, ...guest.direct ?? []]) link?.close();
     delete roundTrips[id]; lines.delete(id); directIds.delete(id); notes.delete(id); offers.delete(id);
-    everyone({ t: "left", id }); removeMember(id);
+    everyone({ t: "left", id }); removeMember(id); sound.chime(false);
   };
   const goDirect = (id: number, guest: Guest) => {
     const stuck = guest.stuck = (text: string) => {
@@ -156,7 +156,7 @@ async function openRoom(name: string) {
             guests.set(id, guest);
             everyone({ t: "joined", id, name: guestName, ...sourceOf(m) }, id);
             if (!guest.tor) goDirect(id, guest);
-            addMember(id, guestName, sourceOf(m));
+            addMember(id, guestName, sourceOf(m)); sound.chime(true);
           } else if (m.t === "pictures") {
             const owner = guests.get(Number(m.id));
             if (!owner || owner.token !== m.token) return link.close();
@@ -220,9 +220,9 @@ async function enterRoom(client: any, name: string, address: string, attempts: n
     const takePicture = (from: number, packet: Uint8Array) => members.get(from)?.screen.play(packet);
     const takeWish = (m: Message) => { if (m.t === "whole picture") { camera?.wholePicture(); if (m.slow) camera?.slowDown(); } };
     const takeMessage = (m: Message) => {
-      if (m.t === "joined") addMember(Number(m.id), cleanName(m.name), sourceOf(m));
+      if (m.t === "joined") { addMember(Number(m.id), cleanName(m.name), sourceOf(m)); sound.chime(true); }
       if (m.t === "source") setSource(Number(m.id), sourceOf(m));
-      if (m.t === "left") removeMember(Number(m.id));
+      if (m.t === "left") { removeMember(Number(m.id)); sound.chime(false); }
       if (m.t === "signal") void way?.receive(m.signal);
       if (m.t === "no direct" && way) { stuck("No direct connection"); blame.theirs(m.network, m.heard); }
       if (m.t === "tor") goOn();
@@ -284,7 +284,7 @@ async function enterRoom(client: any, name: string, address: string, attempts: n
       sound.onPacket = undefined; watchers = () => []; directIds.clear(); waitingIds.clear(); notes.clear(); offers.clear(); lines.clear();
       for (const id of [...members.keys()]) removeMember(id);
       status("The connection broke. Entering again…", true);
-      void enterRoom(client, name, address, 8).catch(() => status("The room is gone. Ask for a new link."));
+      void enterRoom(client, name, address, 8).catch(() => { status("The room is gone. Ask for a new link."); keepAwake(false); });
     };
     const host: Link = createLink(stream, {
       message(m) {
@@ -315,10 +315,11 @@ async function enterRoom(client: any, name: string, address: string, attempts: n
 }
 
 // ---- microphone and camera -----------------------------------------------------------
-const source = $<HTMLSelectElement>("source"), cameraList = $<HTMLSelectElement>("camera");
+const source = $<HTMLSelectElement>("source"), cameraList = $<HTMLSelectElement>("camera"), speakers = $<HTMLSelectElement>("speakers");
+let shared: MediaStream | undefined; // the screen that goes to the others instead of the camera
 let used = "", muted = false, announce = () => {};
 let camera: Camera | undefined, cameraRequest = 0, watchers: () => Link[] = () => [];
-const mySource = (): Source => ({ melody: used === "melody", muted });
+const mySource = (): Source => ({ melody: used === "melody", muted, sharing: !!shared });
 const deviceError = (e: any, device: string) => e?.name === "NotAllowedError" ? `The ${device} is not allowed. Allow it in the browser.`
   : e?.name === "NotFoundError" || e?.name === "OverconstrainedError" ? `This ${device} was not found.`
   : e?.name === "NotReadableError" ? `The ${device} is busy in another program.` : reason(e);
@@ -326,12 +327,22 @@ const deviceError = (e: any, device: string) => e?.name === "NotAllowedError" ? 
 async function listDevices() {
   // Until access is allowed the browser gives no names, and the lists have nothing to offer.
   const devices = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.label && !["", "default", "communications"].includes(d.deviceId));
-  for (const [list, kind] of [[source, "audioinput"], [cameraList, "videoinput"]] as const) {
+  for (const [list, kind] of [[source, "audioinput"], [cameraList, "videoinput"], [speakers, "audiooutput"]] as const) {
     const chosen = list.value;
     for (const old of list.querySelectorAll("[data-device]")) old.remove();
     list.querySelector("[value='']")!.after(...devices.filter(d => d.kind === kind).map(d => { const o = new Option(d.label, d.deviceId); o.dataset.device = ""; return o; }));
     list.value = [...list.options].some(o => o.value === chosen) ? chosen : "";
+    if (list === speakers && list.value !== chosen) await changeSpeakers(); // they were unplugged
   }
+  $("output").hidden = !canChooseSpeakers || !speakers.querySelector("[data-device]");
+}
+let usedSpeakers = "";
+async function changeSpeakers() {
+  $("speakers-error").textContent = "";
+  if (!sound || speakers.value === usedSpeakers) return; // before the call the choice only waits
+  const wanted = speakers.value;
+  try { await sound.setSpeakers(wanted); usedSpeakers = wanted; }
+  catch (e) { $("speakers-error").textContent = `The sound did not move to this device: ${reason(e)}`; speakers.value = usedSpeakers; }
 }
 // Before the call: the browser asks for access, and the list gets the names of the devices. Nothing is recorded, the device is released at once.
 async function askAccess(device: "microphone" | "camera") {
@@ -359,20 +370,44 @@ async function lostMicrophone() {
 async function changeCamera() {
   $("camera-error").textContent = "";
   if (!myCard) { if (cameraList.value !== "off") await askAccess("camera"); return; } // the camera starts together with the room
-  const mine = ++cameraRequest, wanted = cameraList.value;
+  const mine = ++cameraRequest, screen = shared, wanted = cameraList.value;
   if (camera) { camera.stop(); camera = undefined; delete myCard.dataset.video; showMyPicture(); for (const link of watchers()) link.picture(myId, PICTURE_OFF); }
-  if (wanted === "off") return;
+  if (!screen && wanted === "off") return;
   try {
-    const opened = await openCamera(wanted, directRoom, limits, myCard.querySelector("video")!,
+    const opened = await openCamera(screen ?? wanted, directRoom, limits, myCard.querySelector("video")!,
       packet => { for (const link of watchers()) if (link.picture(myId, packet)) camera?.wholePicture(); },
-      () => { if (mine === cameraRequest) { cameraList.value = "off"; void changeCamera().then(() => { $("camera-error").textContent = "The camera was disconnected."; }); } });
+      () => { if (mine === cameraRequest && screen) void share(undefined); else if (mine === cameraRequest) { cameraList.value = "off"; void changeCamera().then(() => { $("camera-error").textContent = "The camera was disconnected."; }); } });
     if (mine !== cameraRequest) return opened.stop();
     camera = opened; myCard.dataset.video = ""; showWays();
-  } catch (e) { if (mine === cameraRequest) { cameraList.value = "off"; $("camera-error").textContent = deviceError(e, "camera"); } }
+  } catch (e) {
+    if (mine !== cameraRequest) return;
+    if (screen) { await share(undefined); $("share-error").textContent = deviceError(e, "screen"); return; }
+    cameraList.value = "off"; $("camera-error").textContent = deviceError(e, "camera");
+  }
   await listDevices();
 }
+// Shows a screen to everyone instead of the camera. Without a screen the camera comes back.
+async function share(screen: MediaStream | undefined) {
+  for (const track of shared?.getTracks() ?? []) track.stop();
+  shared = screen;
+  $("share").textContent = shared ? "Stop sharing" : "Share screen"; $("share").setAttribute("aria-pressed", String(!!shared));
+  showMySource(); announce();
+  await changeCamera();
+}
+const shareButton = $<HTMLButtonElement>("share");
+shareButton.hidden = !navigator.mediaDevices?.getDisplayMedia; // phones cannot do it
+shareButton.onclick = async () => {
+  $("share-error").textContent = "";
+  if (shared) return share(undefined);
+  shareButton.disabled = true; // while the browser asks what to show
+  try { await share(await navigator.mediaDevices.getDisplayMedia({ video: { width: { max: 1920 }, height: { max: 1080 }, frameRate: { max: 15 } } })); }
+  // The same error means "the member changed their mind", which needs no text, and "the system forbids it".
+  catch (e: any) { if (e?.name !== "NotAllowedError" || /system/i.test(e.message)) $("share-error").textContent = deviceError(e, "screen"); }
+  shareButton.disabled = false;
+};
 source.onchange = changeSource;
-cameraList.onchange = changeCamera;
+speakers.onchange = changeSpeakers;
+cameraList.onchange = () => { if (!shared) return changeCamera(); }; // otherwise the choice waits until the sharing ends
 
 // The settings below the lists. They work at once, also during a call, and are kept in this browser.
 const processing: Processing = { noiseSuppression: true, echoCancellation: true, autoGainControl: true }, limits: Limits = { width: 0, fps: 0 }, QUALITY_KEY = "sound and picture";
@@ -430,8 +465,11 @@ function addMember(id: number, name: string, source: Source) {
   const card = makeCard(name), goOn = document.createElement("button");
   goOn.className = "go-on"; goOn.textContent = "Continue through Tor"; goOn.hidden = true; goOn.onclick = () => offers.get(id)?.();
   card.querySelector(".way")!.after(goOn);
+  const canvas = card.querySelector("canvas")!, full = document.createElement("button");
+  full.className = "full"; full.textContent = "Full screen"; full.hidden = !canvas.requestFullscreen; full.onclick = () => void canvas.requestFullscreen().catch(() => {});
+  canvas.after(full);
   const player = sound.createPlayer(); card.append(makeVolume(name, player));
-  const screen = createScreen(card.querySelector("canvas")!, player.delay, visible => { if (visible) card.dataset.video = ""; else delete card.dataset.video; });
+  const screen = createScreen(canvas, player.delay, visible => { if (visible) card.dataset.video = ""; else delete card.dataset.video; });
   members.set(id, { id, name, ...source, direct: false, card, screen, player }); log(`${name} is in the room`);
   showWays();
 }
@@ -441,7 +479,7 @@ function setSource(id: number, source: Source) {
 }
 function showMySource() {
   if (!myCard) return;
-  myCard.toggleAttribute("data-muted", muted);
+  myCard.toggleAttribute("data-muted", muted); myCard.toggleAttribute("data-screen", !!shared);
   myCard.querySelector(".state")!.textContent = muted ? "Muted, others do not hear you" : mySource().melody ? "Your melody, no voice" : "Your microphone";
 }
 const describe = (p?: { width: number; height: number; fps: number; kbps: number }) => p ? `${p.width}×${p.height} · ${p.fps} pictures/s · ${p.kbps} kbit/s` : "";
@@ -452,7 +490,7 @@ function removeMember(id: number) {
   showWays();
 }
 function refresh(member: Member) {
-  member.card.toggleAttribute("data-muted", member.muted);
+  member.card.toggleAttribute("data-muted", member.muted); member.card.toggleAttribute("data-screen", member.sharing);
   member.card.querySelector(".quality")!.textContent = describe(member.screen.stats());
   member.card.querySelector(".way")!.textContent = member.direct ? wayName(member.id) : notes.get(member.id) ?? notes.get(myId) ?? (waitingIds.has(member.id) ? "Not connected yet" : "Through Tor");
   member.card.querySelector<HTMLElement>(".go-on")!.hidden = !offers.has(member.id);
@@ -487,6 +525,13 @@ function showNumbers() {
   }
   showNow(text);
 }
+// During a call the display stays on: when a phone turns it off, the browser stops the page. The system takes the lock away while the tab is hidden.
+let inCall = false, awake: WakeLockSentinel | undefined;
+async function keepAwake(on: boolean) {
+  inCall = on;
+  try { if (!on) await awake?.release(); else if (!document.hidden) awake = await navigator.wakeLock?.request("screen"); } catch { /* the battery is low, or the browser cannot do it */ }
+}
+document.addEventListener("visibilitychange", () => { if (inCall) void keepAwake(true); });
 let myCard: HTMLElement | undefined;
 function showRoom(name: string, address: string) {
   status("");
@@ -495,7 +540,7 @@ function showRoom(name: string, address: string) {
   $<HTMLInputElement>("invite").value = location.protocol === "file:" ? address : `${location.href.split("#")[0]}#${address}`;
   if (directRoom) $<HTMLInputElement>("invite").value += DIRECT_MARK;
   $("controls").before($("devices"));
-  myCard = makeCard(name, true); showMySource();
+  myCard = makeCard(name, true); showMySource(); void keepAwake(true);
   setInterval(() => {
     myCard!.style.setProperty("--level", String(sound.level()));
     for (const m of members.values()) m.card.style.setProperty("--level", String(m.player.level()));
@@ -583,6 +628,7 @@ async function enter(run: (name: string) => Promise<void>) {
       const wanted = source.value;
       sound = await createSound(wanted, processing); used = wanted; sound.onLost = lostMicrophone;
       if (source.value !== wanted) await changeSource(); else await listDevices();
+      await changeSpeakers();
     }
     await run(cleanName($<HTMLInputElement>("name").value));
   } catch (e: any) {

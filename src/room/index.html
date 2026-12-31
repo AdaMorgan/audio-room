@@ -38,13 +38,16 @@
   video.picture { transform: scaleX(-1); }
   li[data-video] .avatar { display: none; } li[data-video] .picture { display: block; }
   @media (min-width: 460px) { #members li[data-video] { grid-column: span 2; } }
+  li[data-screen] video.picture { transform: none; } li[data-screen] .picture { max-height: 80vh; object-fit: contain; } #members li[data-video][data-screen]:has(canvas) { grid-column: 1 / -1; order: -1; }
+  .full { display: none; } li[data-video][data-screen] .full { display: block; margin-top: 8px; padding: 8px 12px; font-size: 14px; } #members canvas:fullscreen { max-height: none; object-fit: contain; border-radius: 0; margin: 0; box-shadow: none; }
+  #output { margin-top: 16px; }
   #opening .hint { margin-bottom: 16px; } #opening select { margin-bottom: 16px; } #opening:not([hidden]) { padding-top: 4px; }
   .way { font-size: 14px; color: var(--dim); } .way:empty { display: none; }
   .quality { font-size: 14px; color: var(--dim); } .quality:empty { display: none; }
   .state { font-size: 14px; color: var(--dim); } .state[data-tone=good] { color: var(--accent); } .state[data-tone=bad] { color: var(--bad); }
   .volume { width: 100%; max-width: 240px; margin: 8px 0 0; font-size: 14px; font-weight: 400; color: var(--dim); } .volume input { display: block; width: 100%; height: 24px; margin: 0; accent-color: var(--accent); cursor: pointer; }
   .go-on { margin-top: 8px; padding: 8px 12px; font-size: 14px; white-space: normal; }
-  .bar { display: flex; gap: 8px; }
+  .bar { display: flex; flex-wrap: wrap; gap: 8px; }
   .top { display: flex; justify-content: space-between; align-items: start; gap: 12px; }
   #debug { background: #0f1115; border: 1px solid var(--line); border-radius: 10px; margin: 0 16px 24px; height: 420px; display: flex; flex-direction: column; font: 13px/1.5 ui-monospace, Consolas, monospace; }
   #debug header { display: flex; justify-content: space-between; align-items: center; padding: 8px 12px; border-bottom: 1px solid var(--line); font-weight: 600; }
@@ -69,6 +72,11 @@
       <select id="source"><option value="">Default microphone</option><option value="melody">Play a melody instead</option></select>
       <p class="hint">Your circle or picture gets a green frame when others can hear you.</p>
       <p class="error" id="source-error" role="status"></p>
+      <div id="output" hidden>
+        <label for="speakers">Speakers or headphones</label>
+        <select id="speakers"><option value="">Default speakers</option></select>
+        <p class="error" id="speakers-error" role="status"></p>
+      </div>
       <label for="camera">Camera</label>
       <select id="camera"><option value="off">Camera is off</option><option value="">Default camera</option></select>
       <p class="hint">All microphones and cameras appear in these lists after you allow access.</p>
@@ -86,7 +94,7 @@
         <select id="picture-size"><option value="0">Auto: up to 1280×720 directly, 640×360 through Tor</option><option value="640">At most 640×360</option><option value="320">At most 320×180</option></select>
         <label for="picture-fps">Pictures per second</label>
         <select id="picture-fps"><option value="0">Auto: up to 30 directly, 15 through Tor</option><option value="15">At most 15</option><option value="10">At most 10</option></select>
-        <p class="hint">These are upper limits. When the network is slow, the page lowers the quality by itself so that the voice does not fall behind.</p>
+        <p class="hint">These are upper limits. When the network is slow, the page lowers the quality by itself so that the voice does not fall behind. A shared screen has no such limits.</p>
       </details>
     </div>
     <div id="opening">
@@ -130,7 +138,8 @@
     <div class="row"><input id="invite" type="text" readonly><button id="copy">Copy</button></div>
     <p class="warn">Anyone with this link can join. The room works while the tab of the member who opened it stays open, and that tab passes on everyone's voice and video.</p>
     <ul id="members"></ul>
-    <div class="bar" id="controls"><button id="mute" aria-pressed="false">Mute</button><button id="leave">Leave</button></div>
+    <p class="error" id="share-error" role="status"></p>
+    <div class="bar" id="controls"><button id="mute" aria-pressed="false">Mute</button><button id="share" aria-pressed="false" hidden>Share screen</button><button id="leave">Leave</button></div>
   </section>
 </main>
 <aside id="debug" aria-label="Debug">

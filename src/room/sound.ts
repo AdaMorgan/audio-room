@@ -83,6 +83,9 @@ registerProcessor("player", class extends AudioWorkletProcessor {
   }
 });`;
 
+// Firefox and phones play only through the device that the system has chosen.
+export const canChooseSpeakers = "AudioContext" in globalThis && "setSinkId" in AudioContext.prototype;
+
 export type Player = ReturnType<Awaited<ReturnType<typeof createSound>>["createPlayer"]>;
 
 const samples = new Float32Array(1024);
@@ -157,6 +160,7 @@ export async function createSound(source: string, processing: Processing) {
     encoder.encode(audio); audio.close();
   };
 
+  const chimes = new GainNode(context, { gain: 0.15 }); chimes.connect(context.destination);
   let current: { node: AudioNode; stop(): void } | undefined, request = 0;
   const sound = {
     onPacket: undefined as ((packet: Uint8Array) => void) | undefined,
@@ -173,6 +177,16 @@ export async function createSound(source: string, processing: Processing) {
     setHigh(high: boolean) { setBitrate(high ? MUSIC : VOICE); },
     // Silence is still sent, so an observer cannot tell who is speaking and the buffers do not run dry.
     toggleMute() { mute.gain.value = mute.gain.value ? 0 : 1; return !mute.gain.value; },
+    // "" is the default device. Only for browsers where canChooseSpeakers is true.
+    setSpeakers: (id: string): Promise<void> => (context as any).setSinkId(id),
+    // Two notes, heard only here: up when someone comes, down when someone goes.
+    chime(up: boolean) {
+      (up ? [523, 784] : [784, 523]).forEach((frequency, i) => {
+        const at = context.currentTime + i * 0.13, note = new OscillatorNode(context, { frequency }), volume = new GainNode(context, { gain: 0 });
+        volume.gain.setValueAtTime(0, at); volume.gain.linearRampToValueAtTime(1, at + 0.01); volume.gain.exponentialRampToValueAtTime(0.001, at + 0.3);
+        note.connect(volume).connect(chimes); note.onended = () => volume.disconnect(); note.start(at); note.stop(at + 0.3);
+      });
+    },
 
     createPlayer() {
       const node = new AudioWorkletNode(context, "player", { numberOfInputs: 0, outputChannelCount: [1] });
