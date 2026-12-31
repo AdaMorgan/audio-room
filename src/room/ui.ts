@@ -42,6 +42,8 @@ let waitingIds = new Set<number>(); // guests without a direct connection who ha
 const offers = new Map<number, () => void>(); // members to whom the direct connection did not open, and how to go on through Tor
 let choseTor = false; // so that a guest who enters again after a break is not asked again
 const lines = new Map<number, LineStats>(); // direct lines of this page: to the guests, or of a guest to the room (1)
+let ownServer: RTCIceServer | undefined;
+const wayName = (id: number) => /relay/.test(lines.get(myId === 1 ? id : 1)?.path ?? "") ? "Through a relay server" : "Direct connection";
 const nameOf = (id: number) => members.get(id)?.name ?? `member ${id}`;
 const isDirect = (id: number) => [id, myId].every(i => i === 1 || directIds.has(i));
 function showWays() {
@@ -129,7 +131,7 @@ async function openRoom(name: string) {
       log: text => log(`Direct, ${nameOf(id)}: ${text}`), stats: stats => lines.set(id, stats),
       failed,
       closed() { if (!guest.direct) failed("the direct connection broke"); }
-    });
+    }, ownServer);
     notes.set(id, TRYING);
     void guest.way.call();
   };
@@ -271,7 +273,7 @@ async function enterRoom(client: any, name: string, address: string, attempts: n
         log: text => log(`Direct, room: ${text}`), stats: stats => lines.set(1, stats),
         failed,
         closed() { if (!direct) failed("the direct connection broke"); }
-      });
+      }, ownServer);
       notes.set(myId, TRYING);
     };
     const over = () => {
@@ -403,7 +405,7 @@ function removeMember(id: number) {
 }
 function refresh(member: Member) {
   member.card.querySelector(".quality")!.textContent = describe(member.screen.stats());
-  member.card.querySelector(".way")!.textContent = member.direct ? "Direct connection" : notes.get(member.id) ?? notes.get(myId) ?? (waitingIds.has(member.id) ? "Not connected yet" : "Through Tor");
+  member.card.querySelector(".way")!.textContent = member.direct ? wayName(member.id) : notes.get(member.id) ?? notes.get(myId) ?? (waitingIds.has(member.id) ? "Not connected yet" : "Through Tor");
   member.card.querySelector<HTMLElement>(".go-on")!.hidden = !offers.has(member.id);
   const state = member.card.querySelector<HTMLElement>(".state")!;
   const { bufferMs, breaks, silentMs } = member.player.stats();
@@ -458,6 +460,24 @@ function showRoom(name: string, address: string) {
   void changeCamera();
 }
 
+// The member's own STUN or TURN server for direct rooms. It is kept only in this browser: not in the room link, not in the log,
+// and other members are not told about it.
+const ownFields = ["server", "server-login", "server-password"].map(id => $<HTMLInputElement>(id)), OWN_KEY = "own server";
+const OWN_ADDRESS = /^(?:stun:|turns?:)(?:[a-z0-9.-]+|\[[0-9a-f:]+\])(?::(\d{1,5}))?$/, TRANSPORT = /^(turns?:.*)\?transport=(?:udp|tcp)$/;
+try { (JSON.parse(localStorage.getItem(OWN_KEY) ?? "[]") as unknown[]).slice(0, 3).forEach((value, i) => { ownFields[i]!.value = String(value); }); } catch { /* no storage, or not ours */ }
+$<HTMLDetailsElement>("own-server").open = !!ownFields[0]!.value;
+function readOwnServer(): RTCIceServer | undefined {
+  const [typed, username, credential] = [ownFields[0]!.value.trim().toLowerCase(), ownFields[1]!.value.trim(), ownFields[2]!.value];
+  const urls = !typed || /^(stun|turns?):/.test(typed) ? typed : `turn:${typed}`;
+  if (urls) {
+    const found = OWN_ADDRESS.exec(urls.replace(TRANSPORT, "$1"));
+    if (!found || found[1] && !(+found[1] > 0 && +found[1] < 65536)) throw new Error("Your own server: the address must look like turn:relay.example.com:3478.");
+    if (urls.startsWith("turn") && !(username && credential)) throw new Error("Your own server: TURN needs a login and a password.");
+  }
+  try { if (urls) localStorage.setItem(OWN_KEY, JSON.stringify([urls, username, credential])); else localStorage.removeItem(OWN_KEY); } catch { /* works for this visit only */ }
+  if (urls) return urls.startsWith("turn") ? { urls, username, credential } : { urls };
+}
+
 const invited = location.hash.slice(1);
 const code = $<HTMLInputElement>("code"), connection = $<HTMLSelectElement>("connection");
 const lastPart = () => code.value.trim().split("#").pop()!;
@@ -484,8 +504,8 @@ async function enter(run: (name: string) => Promise<void>) {
     buttons.forEach(b => { b.disabled = false; });
   }
 }
-$("open").onclick = () => enter(name => { directRoom = connection.value === "direct"; return openRoom(name); });
-const join = (direct: boolean) => enter(async name => { const address = read(); directRoom = direct; await joinRoom(name, address); });
+$("open").onclick = () => enter(async name => { directRoom = connection.value === "direct"; if (directRoom) ownServer = readOwnServer(); await openRoom(name); });
+const join = (direct: boolean) => enter(async name => { const address = read(); directRoom = direct; if (direct) ownServer = readOwnServer(); await joinRoom(name, address); });
 $("join").onclick = $("join-tor").onclick = () => join(false);
 $("join-direct").onclick = () => join(true);
 $("copy").onclick = async () => {

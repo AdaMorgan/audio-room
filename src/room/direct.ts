@@ -40,7 +40,7 @@ export function createBlame(name: () => string, show: (text: string, packets: st
 type Streams = [any, any];
 type Watcher = { log(text: string): void; stats(stats: LineStats): void };
 
-function openFrame(on: { open(streams: Streams): void; failed(network?: Network, heard?: boolean): void; closed(): void } & Watcher) {
+function openFrame(own: RTCIceServer | undefined, on: { open(streams: Streams): void; failed(network?: Network, heard?: boolean): void; closed(): void } & Watcher) {
   const frame = document.createElement("iframe"), { port1: port, port2 } = new MessageChannel();
   const asked = new Map<number, { ok(result: any): void; fail(e: Error): void }>();
   const inbox = [0, 1].map(() => ({ parts: [] as (Uint8Array | null)[], wake: undefined as (() => void) | undefined }));
@@ -78,19 +78,19 @@ function openFrame(on: { open(streams: Streams): void; failed(network?: Network,
   document.body.append(frame);
   return {
     close,
-    offer: async (): Promise<string> => { await ready; return ask({ ask: "offer" }); },
-    answer: async (sdp: string, first: boolean): Promise<string> => { await ready; return ask({ ask: "answer", sdp, first }); },
+    offer: async (): Promise<string> => { await ready; return ask({ ask: "offer", own }); },
+    answer: async (sdp: string, first: boolean): Promise<string> => { await ready; return ask({ ask: "answer", sdp, first, own }); },
     accept: (sdp: string): Promise<void> => ask({ ask: "accept", sdp })
   };
 }
 
 // Some NATs let a connection through only when their own side starts it, so the second attempt goes the other way.
-export function createDirect(send: (signal: Signal) => void, on: { open(streams: Streams): void; failed(reason: string, network?: Network, heard?: boolean): void; closed(): void } & Watcher) {
+export function createDirect(send: (signal: Signal) => void, on: { open(streams: Streams): void; failed(reason: string, network?: Network, heard?: boolean): void; closed(): void } & Watcher, own?: RTCIceServer) {
   let frame: ReturnType<typeof openFrame> | undefined, attempt = 0, stopped = false;
   function begin(number: number, iCall: boolean) {
     frame?.close(); attempt = number;
     on.log(`attempt ${number}, ${iCall ? "calling" : "answering"}`);
-    const mine = frame = openFrame({
+    const mine = frame = openFrame(own, {
       log: text => on.log(`attempt ${number}: ${text}`), stats: on.stats,
       open(streams) { if (frame === mine) on.open(streams); },
       failed(network, heard) { if (frame !== mine || stopped) return; if (number === 1) { if (!iCall) void call(2); } else on.failed("no way through", network, heard); },

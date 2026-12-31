@@ -21,9 +21,11 @@ export async function examine(ms = 4000): Promise<{ network: "fine" | "changes" 
   return { network: together!.length > 1 ? "changes" : each.filter(l => l.length).length > 1 ? "fine" : "unsure", silent };
 }
 
-// A WebRTC connection between two browsers without a relay.
-export function createPeer() {
-  const pc = new RTCPeerConnection({ iceServers: [{ urls: STUN }] });
+// A WebRTC connection between two browsers. The browser prefers a direct way and uses a relay (TURN) only when there is none.
+export function createPeer(own?: RTCIceServer) {
+  const pc = new RTCPeerConnection({ iceServers: [{ urls: STUN }, ...own ? [own] : []] });
+  const wantsRelay = String(own?.urls).startsWith("turn"); let relayReady = false, relayError = 0;
+  pc.addEventListener("icecandidateerror", e => { if (e.url?.startsWith("turn")) relayError = e.errorCode; });
   const started = performance.now();
   const states: string[] = [];
   const note = () => states.push(`${((performance.now() - started) / 1000).toFixed(1)}s ${pc.connectionState}/${pc.iceConnectionState}`);
@@ -35,7 +37,11 @@ export function createPeer() {
       const check = () => { if (pc.iceGatheringState === "complete") ok(); };
       pc.addEventListener("icegatheringstatechange", check); check(); setTimeout(ok, 6000);
       // One public address is enough. A STUN server that does not answer, as over broken IPv6, would hold everything up for 10 seconds.
-      pc.addEventListener("icecandidate", e => { if (e.candidate?.type === "srflx") setTimeout(ok, 700); });
+      // A relay answers later than STUN, and an address that comes after this moment is never sent to the other side.
+      pc.addEventListener("icecandidate", e => {
+        if (e.candidate?.type === "relay") relayReady = true;
+        if (e.candidate?.type === (wantsRelay ? "relay" : "srflx")) setTimeout(ok, 700);
+      });
     });
     return pc.localDescription!.sdp;
   }
@@ -63,6 +69,7 @@ export function createPeer() {
 
   return {
     pc, states, checks,
+    relay: () => !wantsRelay ? "" : relayReady ? ", your relay server is ready" : `, YOUR RELAY SERVER GAVE NO ADDRESS${relayError ? ` (error ${relayError})` : ""}: check its address, login and password`,
     sameAddress() { const [mine, other] = [pc.localDescription, pc.remoteDescription].map(d => publicAddresses(d?.sdp).map(([ip]) => ip)); return mine!.some(ip => other!.includes(ip)); },
     nats: () => ({ natLocal: nat(pc.localDescription?.sdp), natRemote: nat(pc.remoteDescription?.sdp) }),
 

@@ -1,5 +1,5 @@
-// npm test, or node test/direct.mjs [direct|break|mixed|tor|blocked|lost|granted] [android]: calls on the real page. Tor is replaced by a pipe and STUN is removed, so nothing leaves the machine.
-import { readFileSync } from "node:fs"; import { createServer } from "node:http"; import { build } from "esbuild"; import { chromium } from "playwright-core";
+// npm test, or node test/direct.mjs [direct|break|mixed|tor|blocked|lost|relay|granted] [android]: calls on the real page. Tor is replaced by a pipe and STUN is removed, so nothing leaves the machine.
+import { readFileSync } from "node:fs"; import { createServer } from "node:http"; import { build } from "esbuild"; import { chromium } from "playwright-core"; import { startTurn } from "./turn-server.mjs";
 const here = import.meta.dirname, root = here + "/..";
 const js = async (entry, alias) => (await build({ entryPoints: [root + "/src/room/" + entry], bundle: true, write: false, format: "iife", alias, absWorkingDir: root })).outputFiles[0].text;
 const html = readFileSync(root + "/src/room/index.html", "utf8").replace("/*DIRECT*/", await js("direct-frame.ts", {})).replace("/*SCRIPT*/", () => "");
@@ -11,19 +11,20 @@ const only = process.argv[2]; const scenario = async (name, mode, run) => { if (
   const context = await browser.newContext(); 
   await context.addInitScript(mode => {
     const RTC = window.RTCPeerConnection; window.pcs = 0;
-    window.RTCPeerConnection = class extends RTC { constructor() { super({ iceServers: [] }); top.postMessage("pc", "*"); }
+    window.RTCPeerConnection = class extends RTC { constructor(c) { super({ iceServers: (c?.iceServers ?? []).filter(s => String(s.urls).startsWith("turn:127.0.0.1:")) }); top.postMessage("pc", "*"); }
       get localDescription() { const d = super.localDescription; return mode === "blocked" && d ? { type: d.type, sdp: d.sdp.replace(/^a=candidate.*\r\n/gm, "") } : d; }
-      // "lost": both sides send to a port where no one listens
-      setRemoteDescription(d) { return super.setRemoteDescription(mode === "lost" ? { type: d.type, sdp: d.sdp.replace(/^(a=candidate:(?:\S+ ){5})\d+/gm, (_, start) => start + 59999) } : d); }
-      addIceCandidate(c) { return super.addIceCandidate(mode === "lost" && c?.candidate ? { ...c, candidate: c.candidate.replace(/^(candidate:(?:\S+ ){5})\d+/, (_, start) => start + 59999) } : c); } };
+      // "lost" and "relay": both sides send to a port where no one listens, and only a relay is reached
+      setRemoteDescription(d) { return super.setRemoteDescription(cut ? { type: d.type, sdp: d.sdp.replace(/^a=candidate:.*$/gm, away) } : d); }
+      addIceCandidate(c) { return super.addIceCandidate(cut && c?.candidate ? { ...c, candidate: away(c.candidate) } : c); } };
+    const cut = ["lost", "relay"].includes(mode), away = line => / typ relay/.test(line) ? line : line.replace(/^((?:a=)?candidate:(?:\S+ ){5})\d+/, (_, start) => start + 59999);
     if (window !== top) return;
     window.made = 0; addEventListener("message", e => { if (e.data === "pc") window.made++; });
     const real = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
     navigator.mediaDevices.getUserMedia = async c => { if (!c.video) return real(c); const k = Object.assign(document.createElement("canvas"), { width: c.video.width.ideal, height: c.video.height.ideal }), g = k.getContext("2d"); let i = 0;
       setInterval(() => { for (let n = 0; n < 40; n++) { g.fillStyle = `hsl(${(i * 3 + n * 9) % 360} 60% 50%)`; g.fillRect((n * 97 + i * 4) % k.width, (n * 61) % k.height, 90, 60); } i++; }, 33); return k.captureStream(30); };
   }, mode);
-  const enter = async (hash, button, member) => { const p = await context.newPage(); p.on("pageerror", e => check(false, name + " page error", e.message)); await p.goto(url + hash); await p.fill("#name", member); await p.selectOption("#camera", "");
-    if (button === "#open" && mode !== "tor") await p.selectOption("#connection", "direct"); await p.click(button); await p.waitForFunction(() => !document.getElementById("room").hidden, null, { timeout: 15000 }); return p; };
+  const enter = async (hash, button, member, before) => { const p = await context.newPage(); p.on("pageerror", e => check(false, name + " page error", e.message)); await p.goto(url + hash); await p.fill("#name", member); await p.selectOption("#camera", "");
+    if (button === "#open" && mode !== "tor") await p.selectOption("#connection", "direct"); await before?.(p); await p.click(button); await p.waitForFunction(() => !document.getElementById("room").hidden, null, { timeout: 15000 }); return p; };
   const cards = p => p.$$eval("#members li:not(:first-child)", l => l.map(c => [c.querySelector("strong").textContent, c.querySelector(".state").textContent, c.querySelector(".way").textContent, c.querySelector(".quality").textContent].join(" | ")));
   const until = (p, text, what, ms) => p.waitForFunction(t => { const l = [...document.querySelectorAll("#members li:not(:first-child)")]; return l.length && l.every(c => new RegExp(t).test(c.textContent)); }, text, { timeout: ms }).then(() => check(true, name + ": " + what), async () => check(false, name + ": " + what, (await cards(p)).join(" || ")));
   try { await run({ context, enter, cards, until, invite: async p => "#" + (await p.inputValue("#invite")).split("#")[1] }); } catch (e) { check(false, name, e.message.split("\n")[0]); }
@@ -63,6 +64,18 @@ await Promise.all([
   scenario("lost", "lost", async ({ enter, until, invite }) => {
     const a = await enter("", "#open", "Anna"), b = await enter(await invite(a), "#join-direct", "Max"); await until(a, "No direct connection: YOUR side", "room says why", 80000); await until(b, "No direct connection: YOUR side", "guest too", 15000); await b.waitForTimeout(2000);
     for (const [p, other] of [[a, "Max"], [b, "Anna"]]) { const text = await p.evaluate(() => document.getElementById("debug-log").innerText); check(text.includes(`packets from ${other} do NOT reach you, your packets do NOT reach ${other}`), "lost: log says which way", text.split("\n").slice(-4).join(" / ")); check(/attempt 2: test packets: sent [1-9]\d*, answered 0, came from the other side 0/.test(text), "lost: log counts the packets", text.match(/test packets.*/g)?.join(" / ")); }
+  })
+  , scenario("relay", "relay", async ({ context, enter, until, invite, cards }) => {
+    const turn = await startTurn("tester", "test-Password"), address = `127.0.0.1:${turn.port}`, a = await enter("", "#open", "Anna"), link = await invite(a), logOf = p => p.evaluate(() => document.getElementById("debug").innerText);
+    const own = (server, login, password) => async p => { await p.evaluate(() => { document.getElementById("own-server").open = true; }); await p.fill("#server", server); await p.fill("#server-login", login); await p.fill("#server-password", password); };
+    const refused = async (what, text, ...fields) => { const p = await context.newPage(); await p.goto(url + link); await own(...fields)(p); await p.click("#join-direct"); await p.waitForFunction(t => document.getElementById("status").textContent.includes(t), text, { timeout: 5000 }).then(() => check(true, "relay: " + what), () => check(false, "relay: " + what)); check(await p.evaluate(() => localStorage.length) === 0, "relay: a wrong server is not saved"); await p.close(); };
+    await refused("refuses a wrong address", "must look like", "http://127.0.0.1", "tester", "x"); await refused("refuses a wrong port", "must look like", "turn:127.0.0.1:99999", "tester", "x"); await refused("asks for a login", "needs a login", address, "", "");
+    const b = await enter(link, "#join-direct", "Max", own(address, "tester", "test-Password")); for (const p of [a, b]) await until(p, "Through a relay server", "one server is enough for both", 40000);
+    await b.waitForTimeout(8000); for (const p of [a, b]) await until(p, "delay 0\\.[0-4] s.*pictures", "voice and picture go through it", 5000); check(turn.relayed() > 500, "relay: packets go through the server", turn.relayed()); console.log("     relay:", await cards(a), await cards(b));
+    check(/your relay server is ready/.test(await logOf(b)), "relay: log says that the server is ready"); check(![await logOf(a), await logOf(b), await b.inputValue("#invite")].some(t => t.includes(String(turn.port)) || /tester|test-Password/.test(t)), "relay: nothing about the server in the log and the link"); await b.close();
+    const c = await enter(link, "#join-direct", "Eva", async p => { check(await p.inputValue("#server") === "turn:" + address && await p.inputValue("#server-login") === "tester" && await p.inputValue("#server-password") === "test-Password", "relay: server is remembered"); await p.fill("#server-password", "wrong"); });
+    await c.waitForFunction(() => /YOUR RELAY SERVER GAVE NO ADDRESS \(error 401\)/.test(document.getElementById("debug-log").textContent), null, { timeout: 20000 }).then(() => check(true, "relay: log tells about a wrong password"), async () => check(false, "relay: log tells about a wrong password", (await logOf(c)).slice(-400)));
+    await c.close(); const d = await context.newPage(); await d.goto(url + link); await d.fill("#server", ""); await d.click("#join-direct"); await d.waitForTimeout(1000); check(await d.evaluate(() => localStorage.length) === 0, "relay: an empty address removes it"); turn.close();
   })
   , scenario("granted", "granted", async ({ context, enter, until, invite, cards }) => {
     await context.grantPermissions(["microphone", "camera"], { origin: url.slice(0, -1) }); const a = await enter("", "#open", "Anna"), b = await enter(await invite(a), "#join-direct", "Max");

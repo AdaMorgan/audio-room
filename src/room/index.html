@@ -19,7 +19,8 @@
   #devices { margin: 18px 0; max-width: 520px; } #devices label:not(:first-child) { margin-top: 16px; }
   .hint { margin: 6px 0 0; font-size: 14px; color: var(--dim); }
   .error { margin: 6px 0 0; color: var(--bad); } .error:empty { display: none; }
-  input[type=text], select { width: 100%; font: inherit; color: inherit; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 10px 12px; }
+  details { margin-top: 18px; } summary { cursor: pointer; font-weight: 600; } details label { margin-top: 12px; }
+  input[type=text], input[type=password], select { width: 100%; font: inherit; color: inherit; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 10px 12px; }
   .row { display: flex; gap: 8px; } .row input { flex: 1; min-width: 0; }
   button { font: inherit; font-weight: 600; color: var(--text); background: #2d323c; border: 1px solid var(--line); border-radius: 6px; padding: 10px 16px; cursor: pointer; white-space: nowrap; }
   button:hover { background: #383e4a; } button:disabled { opacity: .5; cursor: default; }
@@ -81,6 +82,17 @@
       <p class="warn">This room offers a direct connection. It is faster, but the member who opened the room will see your IP address, and so will the STUN servers of Cloudflare and Google, and of Nextcloud if the connection fails. With a VPN for the whole computer it is the address of the VPN. A VPN extension of the browser does not hide yours. If a direct connection does not open, the page says why and offers to continue through Tor.</p>
       <div class="bar"><button id="join-direct">Join directly</button><button id="join-tor">Join through Tor</button></div>
     </div>
+    <details id="own-server">
+      <summary>Your own STUN or TURN server</summary>
+      <p class="hint">Not required, and used only for direct connections. Voice and video go through a TURN server when they cannot go directly. The server then sees both IP addresses, but not what is said. It is enough that one of the two sides has it.</p>
+      <label for="server">Address</label>
+      <input id="server" type="text" placeholder="turn:relay.example.com:3478" autocomplete="off" spellcheck="false">
+      <label for="server-login">Login</label>
+      <input id="server-login" type="text" autocomplete="off" spellcheck="false">
+      <label for="server-password">Password</label>
+      <input id="server-password" type="password" autocomplete="off">
+      <p class="hint">Saved without encryption in this browser only. It is not part of the room link, and other members do not get it. To remove it, clear the address and open or join a direct room.</p>
+    </details>
   </section>
 
   <p id="status" role="status"></p>

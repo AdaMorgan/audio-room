@@ -63,6 +63,13 @@ npm run down
 behind HTTPS. The bridge connects only to Tor relays, so it is not an open proxy. It sees the IP address of the tab and the amount
 of traffic, but not the content. Do not put it on a server whose address must stay hidden.
 
+## Your own STUN or TURN server
+
+For direct rooms only. Some networks drop direct packets, and then a call can go through a TURN server, for example
+[coturn](https://github.com/coturn/coturn). Each member may enter one on the page: `turn:relay.example.com:3478` with a login and a
+password. One of the two sides is enough. The page still tries the direct way first. The address and the password stay in that
+browser, without encryption. The server sees both IP addresses, but not the content. Port 3478 passes where others are closed.
+
 ## Limits
 
 - There was no independent audit. The Tor Project does not support `tor` in a browser.

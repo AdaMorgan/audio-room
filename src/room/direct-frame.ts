@@ -47,8 +47,8 @@ addEventListener("message", ({ ports: [port] }) => {
     sentBefore = sent; countedAt = time;
   }, 1000);
 
-  function start() {
-    peer = createPeer();
+  function start(own?: RTCIceServer) {
+    peer = createPeer(own);
     channels = [0, 1, VOICE].map(id => {
       const channel = peer!.pc.createDataChannel("", { negotiated: true, id, ...id === VOICE && { maxPacketLifeTime: VOICE_LIFE_MS } });
       channel.binaryType = "arraybuffer"; channel.bufferedAmountLowThreshold = LIMIT / 2;
@@ -82,10 +82,10 @@ addEventListener("message", ({ ports: [port] }) => {
     }
     try {
       let result: string | undefined; const from = performance.now(); if (m.ask !== "offer") last = !m.first;
-      if (m.ask === "offer") { await checkPrivacy(); result = await start().offer(); }
-      if (m.ask === "answer") { await checkPrivacy(); result = await start().answer(m.sdp, failed, m.first ? FIRST_ATTEMPT_MS : SECOND_ATTEMPT_MS); }
+      if (m.ask === "offer") { await checkPrivacy(); result = await start(m.own).offer(); }
+      if (m.ask === "answer") { await checkPrivacy(); result = await start(m.own).answer(m.sdp, failed, m.first ? FIRST_ATTEMPT_MS : SECOND_ATTEMPT_MS); }
       if (m.ask === "accept") await peer!.accept(m.sdp, failed, SECOND_ATTEMPT_MS);
-      if (result) note(`own addresses in ${((performance.now() - from) / 1000).toFixed(1)} s: ${peer!.nats().natLocal}`);
+      if (result) note(`own addresses in ${((performance.now() - from) / 1000).toFixed(1)} s: ${peer!.nats().natLocal}${peer!.relay()}`);
       port.postMessage({ reply: m.id, result });
     } catch (e: any) { port.postMessage({ reply: m.id, error: String(e?.message ?? e), network: e?.network }); }
   };
