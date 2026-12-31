@@ -13,6 +13,8 @@ bus.onmessage = ({ data: m }) => setTimeout(() => {
   streams.get(m.id + m.to)?.push(m.b);
 }, 600);
 (globalThis as any).killTor = () => { for (const s of streams.values()) void s.close(); };
+export const defaultBridge = { kind: "snowflake" };
+export const setBridge = (bridge: any) => { (globalThis as any).givenBridge = bridge; };
 export async function connectTor(_: unknown) {
   return {
     host() { const waiting: any[] = []; let wake = () => {};

@@ -69,7 +69,7 @@ export function createPeer(own?: RTCIceServer) {
 
   return {
     pc, states, checks,
-    relay: () => !wantsRelay ? "" : relayReady ? ", your relay server is ready" : `, YOUR RELAY SERVER GAVE NO ADDRESS${relayError ? ` (error ${relayError})` : ""}: check its address, login and password`,
+    relay: () => !wantsRelay ? "" : relayReady ? ", the relay server is ready" : `, THE RELAY SERVER GAVE NO ADDRESS${relayError ? ` (error ${relayError})` : ""}: check its address, login and password`,
     sameAddress() { const [mine, other] = [pc.localDescription, pc.remoteDescription].map(d => publicAddresses(d?.sdp).map(([ip]) => ip)); return mine!.some(ip => other!.includes(ip)); },
     nats: () => ({ natLocal: nat(pc.localDescription?.sdp), natRemote: nat(pc.remoteDescription?.sdp) }),
 

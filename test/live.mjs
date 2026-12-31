@@ -1,5 +1,5 @@
 // node test/live.mjs [page url]: a call through the real Tor network, from site/ or from the given page. Also shows how far the picture is from the voice.
-// HOST_RULES is passed to the browser as --host-resolver-rules. The direct mode gets no STUN here.
+// HOST_RULES is passed to the browser as --host-resolver-rules. The direct mode gets no STUN here. BRIDGE is the address of an own bridge for the guest.
 // Each member's drawn camera flashes white at the same moment as its made-up microphone beeps, every 3 seconds. The other side measures both.
 import { existsSync, readFileSync } from "node:fs"; import { createServer } from "node:http"; import { chromium } from "playwright-core";
 const site = import.meta.dirname + "/../site/", server = createServer((q, r) => { const f = site + (q.url.split("?")[0].slice(1) || "index.html"); if (q.url.includes("..") || !existsSync(f)) return r.writeHead(404).end(); r.setHeader("content-type", f.endsWith("html") ? "text/html" : "text/javascript"); r.end(readFileSync(f)); });
@@ -41,7 +41,7 @@ const measure = (p, seconds) => p.evaluate(async seconds => {
 let b0;
 try {
   const a = await open("Maxim");  await a.click("#open"); await a.waitForFunction(() => !document.getElementById("room").hidden, null, { timeout: 180_000 }); log("room is open");
-  const b = await open("Anna", "#" + (await a.inputValue("#invite")).split("#").pop()); b0 = b; await b.click("#join"); void Promise.all([a, b].map(p => p.waitForFunction(() => /Direct connection/.test(document.getElementById("members").textContent), null, { timeout: 1000 }).then(() => log("direct connection"), () => log("NO DIRECT CONNECTION"))));
+  const b = await open("Anna", "#" + (await a.inputValue("#invite")).split("#").pop()); b0 = b; if (process.env.BRIDGE) { await b.click("#advanced > summary"); await b.click("#own-bridge summary"); await b.fill("#bridge", process.env.BRIDGE); } await b.click("#join"); void Promise.all([a, b].map(p => p.waitForFunction(() => /Direct connection/.test(document.getElementById("members").textContent), null, { timeout: 1000 }).then(() => log("direct connection"), () => log("NO DIRECT CONNECTION"))));
   await Promise.all([a, b].map(p => p.waitForFunction(() => document.querySelector("#members li:not(:first-child)[data-video] .state[data-tone=good]"), null, { timeout: 180_000 }))); log("both see and hear");
   await a.waitForTimeout(8000);
   const [x, y] = await Promise.all([measure(a, 36), measure(b, 36)]); log("Maxim gets Anna:", x); log("Anna gets Maxim:", y);

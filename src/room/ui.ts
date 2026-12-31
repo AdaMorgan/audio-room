@@ -1,4 +1,4 @@
-import { connectTor } from "#tor";
+import { connectTor, defaultBridge, setBridge } from "#tor";
 import { log, showNow } from "./debug.ts";
 import { createBlame, createDirect, type LineStats, type Network } from "./direct.ts";
 import { createLink, type Link, type Message } from "./link.ts";
@@ -53,8 +53,8 @@ function showWays() {
 }
 
 // ---- room ------------------------------------------------------------------------
-const TOR_HINT = ". This is long: your network may block Tor.";
-const tor = () => { status("1 of 2. Connecting to Tor…", true, TOR_HINT); return connectTor((text: string) => log(`Tor: ${text}`)); };
+const TOR_HINT = ". This is long: your network may block Tor.", BRIDGE_HINT = ". This is long: check the address of your own bridge and reload the page.";
+const tor = () => { const own = useBridge(); status("1 of 2. Connecting to Tor…", true, own ? BRIDGE_HINT : TOR_HINT); return connectTor((text: string) => log(`Tor: ${text}`)); };
 
 async function openRoom(name: string) {
   const client = await tor();
@@ -149,7 +149,7 @@ async function openRoom(name: string) {
             if (guests.size + 1 >= MAX_MEMBERS) return link.send({ t: "full" });
             id = next++; if (next > 255) next = 2;
             const guestName = cleanName(m.name), melody = m.melody === true, token = crypto.randomUUID();
-            link.send({ t: "welcome", version: VERSION, id, token, direct: directRoom, members: [{ id: 1, name, melody: isMelody() }, ...[...guests].map(([id, g]) => ({ id, name: g.name, melody: members.get(id)?.melody }))] });
+            link.send({ t: "welcome", version: VERSION, id, token, direct: directRoom, server: directRoom && m.direct === true ? ownServer : undefined, members: [{ id: 1, name, melody: isMelody() }, ...[...guests].map(([id, g]) => ({ id, name: g.name, melody: members.get(id)?.melody }))] });
             const guest: Guest = { name: guestName, link, token, tor: !(directRoom && m.direct === true), askedAt: -Infinity };
             guests.set(id, guest);
             everyone({ t: "joined", id, name: guestName, melody }, id);
@@ -251,7 +251,7 @@ async function enterRoom(client: any, name: string, address: string, attempts: n
         await pause(3000);
       }
     };
-    const goDirect = () => {
+    const goDirect = (server?: RTCIceServer) => {
       const failed = (why: string, network?: Network, heard?: boolean) => { log(`Direct, room: failed, ${why}`); host.send({ t: "no direct", network, heard }); stuck(`No direct connection: ${why}`); blame.mine(network, heard); };
       const lost = () => {
         if (!direct) return;
@@ -273,7 +273,7 @@ async function enterRoom(client: any, name: string, address: string, attempts: n
         log: text => log(`Direct, room: ${text}`), stats: stats => lines.set(1, stats),
         failed,
         closed() { if (!direct) failed("the direct connection broke"); }
-      }, ownServer);
+      }, server);
       notes.set(myId, TRYING);
     };
     const over = () => {
@@ -293,7 +293,7 @@ async function enterRoom(client: any, name: string, address: string, attempts: n
           inside = true; myId = Number(m.id);
           showRoom(name, address);
           throughTor = !directRoom || choseTor || m.direct !== true;
-          if (!throughTor) goDirect();
+          if (!throughTor) goDirect(chooseServer(m.server));
           for (const other of m.members) addMember(Number(other.id), cleanName(other.name), other.melody === true);
           sound.onPacket = packet => { if (direct || throughTor) main().sound(myId, packet); };
           watchers = () => [direct?.[1] ?? (throughTor ? pictures : undefined)].flatMap(link => link ?? []);
@@ -331,6 +331,16 @@ async function listDevices() {
     list.value = [...list.options].some(o => o.value === chosen) ? chosen : "";
   }
 }
+// Before the call: the browser asks for access, and the list gets the names of the devices. Nothing is recorded, the device is released at once.
+async function askAccess(device: "microphone" | "camera") {
+  const isCamera = device === "camera", list = isCamera ? cameraList : source;
+  if (list.querySelector("[data-device]")) return;
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia(isCamera ? { video: true } : { audio: true });
+    for (const track of stream.getTracks()) track.stop();
+    await listDevices();
+  } catch (e) { $(isCamera ? "camera-error" : "source-error").textContent = deviceError(e, device); if (isCamera) list.value = "off"; }
+}
 async function changeSource() {
   $("source-error").textContent = "";
   if (!sound) return;
@@ -346,7 +356,7 @@ async function lostMicrophone() {
 }
 async function changeCamera() {
   $("camera-error").textContent = "";
-  if (!myCard) return; // the camera starts together with the room
+  if (!myCard) { if (cameraList.value !== "off") await askAccess("camera"); return; } // the camera starts together with the room
   const mine = ++cameraRequest, wanted = cameraList.value;
   if (camera) { camera.stop(); camera = undefined; delete myCard.dataset.video; showMyPicture(); for (const link of watchers()) link.picture(myId, PICTURE_OFF); }
   if (wanted === "off") return;
@@ -460,22 +470,51 @@ function showRoom(name: string, address: string) {
   void changeCamera();
 }
 
-// The member's own STUN or TURN server for direct rooms. It is kept only in this browser: not in the room link, not in the log,
-// and other members are not told about it.
+// The member's own STUN or TURN server for direct rooms. It is not in the room link and not in the log. The creator's one is given
+// through Tor to the guests who come in directly. They use it for this call and do not save it.
 const ownFields = ["server", "server-login", "server-password"].map(id => $<HTMLInputElement>(id)), OWN_KEY = "own server";
 const OWN_ADDRESS = /^(?:stun:|turns?:)(?:[a-z0-9.-]+|\[[0-9a-f:]+\])(?::(\d{1,5}))?$/, TRANSPORT = /^(turns?:.*)\?transport=(?:udp|tcp)$/;
 try { (JSON.parse(localStorage.getItem(OWN_KEY) ?? "[]") as unknown[]).slice(0, 3).forEach((value, i) => { ownFields[i]!.value = String(value); }); } catch { /* no storage, or not ours */ }
 $<HTMLDetailsElement>("own-server").open = !!ownFields[0]!.value;
-function readOwnServer(): RTCIceServer | undefined {
-  const [typed, username, credential] = [ownFields[0]!.value.trim().toLowerCase(), ownFields[1]!.value.trim(), ownFields[2]!.value];
-  const urls = !typed || /^(stun|turns?):/.test(typed) ? typed : `turn:${typed}`;
-  if (urls) {
-    const found = OWN_ADDRESS.exec(urls.replace(TRANSPORT, "$1"));
-    if (!found || found[1] && !(+found[1] > 0 && +found[1] < 65536)) throw new Error("Your own server: the address must look like turn:relay.example.com:3478.");
-    if (urls.startsWith("turn") && !(username && credential)) throw new Error("Your own server: TURN needs a login and a password.");
+function checkServer(address: string, username: string, credential: string): RTCIceServer | undefined {
+  if (!address) return;
+  const urls = /^(stun|turns?):/.test(address) ? address : `turn:${address}`, found = OWN_ADDRESS.exec(urls.replace(TRANSPORT, "$1"));
+  if (!found || found[1] && !(+found[1] > 0 && +found[1] < 65536)) throw new Error("Your own server: the address must look like turn:relay.example.com:3478.");
+  if (!urls.startsWith("turn")) return { urls };
+  if (!(username && credential)) throw new Error("Your own server: TURN needs a login and a password.");
+  return { urls, username, credential };
+}
+function readOwnServer() {
+  const server = checkServer(ownFields[0]!.value.trim().toLowerCase(), ownFields[1]!.value.trim(), ownFields[2]!.value);
+  try { if (server) localStorage.setItem(OWN_KEY, JSON.stringify([server.urls, server.username ?? "", server.credential ?? ""])); else localStorage.removeItem(OWN_KEY); } catch { /* works for this visit only */ }
+  return server;
+}
+// The guest's own TURN server comes first, then the one of the room. What came from the room is checked like typed text.
+function chooseServer(given: any): RTCIceServer | undefined {
+  if (ownServer?.credential) return ownServer;
+  try {
+    const server = checkServer(String(given?.urls ?? ""), String(given?.username ?? ""), String(given?.credential ?? ""));
+    if (server) { log("The room gave its STUN or TURN server"); return server; }
+  } catch { log("The room gave a STUN or TURN server with a wrong address, it is not used"); }
+  return ownServer;
+}
+
+// The member's own way into the Tor network instead of Snowflake (see server/). The file page keeps it under the same name.
+const bridgeField = $<HTMLInputElement>("bridge"), BRIDGE_KEY = "bridge";
+let usedBridge: string | undefined;
+try { bridgeField.value = localStorage.getItem(BRIDGE_KEY) ?? ""; } catch { /* no storage */ }
+$<HTMLDetailsElement>("own-bridge").open = !!bridgeField.value;
+function useBridge(): boolean {
+  const typed = bridgeField.value.trim();
+  if (typed !== usedBridge) {
+    const url = typed && URL.canParse(typed) ? new URL(typed) : undefined;
+    // A page opened over https may use an unprotected WebSocket only on this computer.
+    if (typed && !(url?.protocol === "wss:" || url?.protocol === "ws:" && ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname))) throw new Error("Your own bridge: the address must look like wss://bridge.example.com/tor.");
+    setBridge(typed ? { kind: "relay", url: typed } : defaultBridge);
+    usedBridge = typed;
+    try { if (typed) localStorage.setItem(BRIDGE_KEY, typed); else localStorage.removeItem(BRIDGE_KEY); } catch { /* works for this visit only */ }
   }
-  try { if (urls) localStorage.setItem(OWN_KEY, JSON.stringify([urls, username, credential])); else localStorage.removeItem(OWN_KEY); } catch { /* works for this visit only */ }
-  if (urls) return urls.startsWith("turn") ? { urls, username, credential } : { urls };
+  return !!typed;
 }
 
 const invited = location.hash.slice(1);
@@ -484,7 +523,15 @@ const lastPart = () => code.value.trim().split("#").pop()!;
 const read = () => { const address = lastPart().replace(DIRECT_MARK, "").replace(/\.onion$/, ""); if (!ADDRESS.test(address)) throw new Error("This is not a room link."); return address; };
 // A direct room shows the IP address, so the guest chooses before anything is connected.
 code.oninput = () => { const direct = lastPart().endsWith(DIRECT_MARK); $("direct-choice").hidden = !direct; $("join").hidden = direct; };
-if (ADDRESS.test(invited.replace(DIRECT_MARK, ""))) { code.value = invited; $("opening").hidden = true; }
+const isInvited = ADDRESS.test(invited.replace(DIRECT_MARK, ""));
+if (isInvited) {
+  // A guest with a link only chooses the devices. Nothing connects before the click: Tor traffic must not start from an opened link.
+  code.value = invited; $("opening").hidden = $("code-label").hidden = code.hidden = true;
+  $("about").textContent = "You are invited to a call. Choose a microphone and a camera, then join.";
+  $("join").className = "main"; $("join").textContent = "Join the call";
+  void listDevices().then(() => askAccess("microphone")).catch(() => {});
+}
+$<HTMLDetailsElement>("advanced").open = !isInvited && !!(bridgeField.value || ownFields[0]!.value);
 code.oninput(new Event("input"));
 connection.onchange = () => { $("direct-hint").hidden = connection.value !== "direct"; };
 connection.onchange(new Event("change"));

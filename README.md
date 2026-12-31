@@ -60,17 +60,19 @@ npm run down
 ## Your own bridge
 
 `npm run files` serves the file page and the bridge on `localhost:8080` (`HOST`, `PORT`). It must stand where Tor is not blocked,
-behind HTTPS. The bridge connects only to Tor relays, so it is not an open proxy. It sees the IP address of the tab and the amount
+behind HTTPS. Its address is `wss://<your host>/tor`; enter it on the file page or in the room, each member only for themselves. The bridge connects only to Tor relays, so it is not an open proxy. It sees the IP address of the tab and the amount
 of traffic, but not the content. Do not put it on a server whose address must stay hidden.
 
 ## Your own STUN or TURN server
 
 For direct rooms only. Some networks drop direct packets, and then a call can go through a TURN server, for example
-[coturn](https://github.com/coturn/coturn). Each member may enter one on the page: `turn:relay.example.com:3478` with a login and a
-password. It belongs on the side whose network blocks direct connections: that side then sends everything to port 3478, which is often
-open where others are closed. The other side sends to a random port of the server, so if both networks block, both sides need it.
-The page still tries the direct way first. The address and the password stay in that browser, without encryption. The server sees
-both IP addresses, but not the content.
+[coturn](https://github.com/coturn/coturn). The creator enters it on the page before opening the room: `turn:relay.example.com:3478`
+with a login and a password. Guests who join directly get it through Tor and type nothing, so both sides use port 3478, which is often
+open where others are closed. A guest may also enter a TURN server of their own, which then comes first. The page still tries the
+direct way first.
+
+The password is not in the room link, but anyone who joins an open room directly can read it, so use one made only for this and change
+it from time to time. The browser keeps it without encryption. The server sees both IP addresses, but not the content.
 
 ## Limits
 
