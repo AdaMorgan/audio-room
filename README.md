@@ -3,8 +3,9 @@
 Voice, camera and files between browsers through Tor. Everything runs inside the tab: nothing to install and no server.
 
 - **Room**: https://adamorgan.github.io/audio-room/. The creator's tab is the room, others come by a link. The sound and the picture
-  go through Tor. If both sides agree, they go directly over WebRTC: faster, but the members see each other's IP addresses. Tor then
-  only introduces the two sides. If the direct connection does not open, the page says why and offers to continue through Tor.
+  go through Tor. If both sides agree, they go through a TURN server of the creator: faster, and the members still do not see each
+  other's IP addresses. Tor then only introduces the two sides. If that connection does not open, the page says why and offers to
+  continue through Tor. There are no direct connections between members, and no STUN servers.
 - **File page**: `out/files.html`, one file that opens from the disk. The tab shares a file at an `.onion` address, and another tab
   or Tor Browser downloads it.
 
@@ -20,7 +21,7 @@ Details are in [docs/tor.md](docs/tor.md).
 
 | Folder | What is inside |
 |---|---|
-| `src/room/` | the room: page, sound, picture, direct connection, debug panel |
+| `src/room/` | the room: page, sound, picture, connection through TURN, debug panel |
 | `src/files/` | the file page, a small HTTP server inside the tab, download over four circuits |
 | `src/tor/` | `connectTor()`, the Worker with `tor`, Snowflake, saved entry guards |
 | `tor/` | the compiled `tor.js`, its build script and three small replacements for the browser |
@@ -63,16 +64,18 @@ npm run down
 behind HTTPS. Its address is `wss://<your host>/tor`; enter it on the file page or in the room, each member only for themselves. The bridge connects only to Tor relays, so it is not an open proxy. It sees the IP address of the tab and the amount
 of traffic, but not the content. Do not put it on a server whose address must stay hidden.
 
-## Your own STUN or TURN server
+## Your TURN server
 
-For direct rooms only. Some networks drop direct packets, and then a call can go through a TURN server, for example
-[coturn](https://github.com/coturn/coturn). The creator enters it on the page before opening the room: `turn:relay.example.com:3478`
-with a login and a password. Guests who join directly get it through Tor and type nothing, so both sides use port 3478, which is often
-open where others are closed. A guest may also enter a TURN server of their own, which then comes first. The page still tries the
-direct way first.
+A faster way than Tor, for example with [coturn](https://github.com/coturn/coturn). The creator enters it on the page before opening
+the room: `turn:relay.example.com:3478` with a login and a password. Where UDP is blocked, `turns:relay.example.com:443?transport=tcp`
+may still work. Guests who choose this way get the server through Tor and type nothing. A guest may also enter a TURN server of their
+own, which then comes first.
 
-The password is not in the room link, but anyone who joins an open room directly can read it, so use one made only for this and change
-it from time to time. The browser keeps it without encryption. The server sees both IP addresses, but not the content.
+The browser connects only to the server (`iceTransportPolicy: "relay"`), and the page removes every other address from what it sends to
+the other side. The server, and so whoever runs it, sees the IP addresses of those who connect through it, but not the content.
+
+The password is not in the room link, but anyone who joins an open room through the server can read it, so use one made only for this
+and change it from time to time. The browser keeps it without encryption.
 
 ## Limits
 

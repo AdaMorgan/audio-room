@@ -1,22 +1,22 @@
 import { connectTor, defaultBridge, setBridge } from "#tor";
 import { log, showNow } from "./debug.ts";
-import { checkDirect, createBlame, createDirect, tellCheck, type Check, type LineStats } from "./direct.ts";
 import { createLink, type Link, type Message } from "./link.ts";
+import { checkServer, createRelay, explain, type LineStats } from "./relay.ts";
 import { canChooseSpeakers, createSound, type Player, type Processing } from "./sound.ts";
 import { createScreen, openCamera, PICTURE_OFF, readsAv1, type Camera, type Limits, type Screen } from "./video.ts";
 
 // The member who opens the room publishes an .onion address, the others connect to it, and the room passes everything on to the
 // rest. Pictures have a second connection with its own path through Tor, so that they do not hold up the voice.
-// In a direct room a guest who agreed to it also gets a WebRTC connection to the room, which then carries everything.
-// Without that agreement no WebRTC starts, so no one learns an IP address. Until it opens, that guest and the room exchange only
-// messages, no sound and no pictures. If it does not open, either of the two may choose to go on through Tor.
-const VERSION = 5; // raise it when pages of different versions stop understanding each other
+// In a relay room a guest who agreed to it also gets a WebRTC connection to the room through a TURN server, which then carries
+// everything. Only that server sees the IP addresses, the members never do. Without the agreement no WebRTC starts. Until it opens, that
+// guest and the room exchange only messages, no sound and no pictures. If it does not open, either of the two may choose to go on through Tor.
+const VERSION = 6; // raise it when pages of different versions stop understanding each other
 const MAX_MEMBERS = 5;
-const ADDRESS = /^[a-z2-7]{56}$/, DIRECT_MARK = ".direct";
+const ADDRESS = /^[a-z2-7]{56}$/, RELAY_MARK = ".relay", MARKS = /\.(relay|direct)$/; // ".direct" is from older pages
 
 type Source = { melody: boolean; muted: boolean; sharing: boolean; av1: boolean }; // what a member sends as the sound, whether the picture is a screen, and whether pictures in AV1 can be shown there
-type Member = Source & { id: number; name: string; direct: boolean; card: HTMLElement; player: Player; screen: Screen };
-type Guest = { name: string; link: Link; token: string; tor: boolean; pictures?: Link; direct?: [Link, Link]; way?: ReturnType<typeof createDirect>; blame?: ReturnType<typeof createBlame>; stuck?(text: string): void; askedAt: number };
+type Member = Source & { id: number; name: string; relayed: boolean; card: HTMLElement; player: Player; screen: Screen };
+type Guest = { name: string; link: Link; token: string; tor: boolean; pictures?: Link; relay?: [Link, Link]; way?: ReturnType<typeof createRelay>; failed?(why: unknown, mine: boolean): void; askedAt: number };
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const members = new Map<number, Member>();
@@ -37,21 +37,20 @@ function status(text: string, waiting = false, hint = "") {
 }
 
 // ---- way of the connection --------------------------------------------------------
-let directRoom = false, directIds = new Set<number>(); // guests connected to the room directly
+let relayRoom = false, relayIds = new Set<number>(); // guests connected to the room through the TURN server
 const notes = new Map<number, string>();
-const TRYING = "Connecting directly, no sound until then…";
-let waitingIds = new Set<number>(); // guests without a direct connection who have not gone on through Tor
-const offers = new Map<number, () => void>(); // members to whom the direct connection did not open, and how to go on through Tor
+const TRYING = "Connecting through the TURN server, no sound until then…";
+let waitingIds = new Set<number>(); // guests whose TURN connection is not open and who have not gone on through Tor
+const offers = new Map<number, () => void>(); // members to whom the TURN connection did not open, and how to go on through Tor
 let choseTor = false; // so that a guest who enters again after a break is not asked again
-const lines = new Map<number, LineStats>(); // direct lines of this page: to the guests, or of a guest to the room (1)
-let ownServer: RTCIceServer | undefined, roomServer: RTCIceServer | undefined; // the second one is what a guest uses, own or given
-const wayName = (id: number) => /relay/.test(lines.get(myId === 1 ? id : 1)?.path ?? "") ? "Through a relay server" : "Direct connection";
+const lines = new Map<number, LineStats>(); // TURN lines of this page: to the guests, or of a guest to the room (1)
+let ownServer: RTCIceServer | undefined;
 const nameOf = (id: number) => members.get(id)?.name ?? `member ${id}`;
-const isDirect = (id: number) => [id, myId].every(i => i === 1 || directIds.has(i));
+const isRelayed = (id: number) => [id, myId].every(i => i === 1 || relayIds.has(i));
 function showWays() {
-  for (const m of members.values()) if (m.direct !== isDirect(m.id)) { m.direct = !m.direct; m.player.setDirect(m.direct); }
-  const allDirect = members.size > 0 && [...members.values()].every(m => m.direct);
-  camera?.setDirect(allDirect); camera?.setAv1([...members.values()].every(m => m.av1)); sound?.setQuality(allDirect, highSound);
+  for (const m of members.values()) if (m.relayed !== isRelayed(m.id)) { m.relayed = !m.relayed; m.player.setFast(m.relayed); }
+  const allFast = members.size > 0 && [...members.values()].every(m => m.relayed);
+  camera?.setFast(allFast); camera?.setAv1([...members.values()].every(m => m.av1)); sound?.setQuality(allFast, highSound);
   for (const m of members.values()) refresh(m);
 }
 
@@ -65,8 +64,8 @@ async function openRoom(name: string) {
   const service = client.host(crypto.getRandomValues(new Uint8Array(32)), 80);
   const guests = new Map<number, Guest>();
   let next = 2;
-  const main = (g: Guest) => g.direct?.[0] ?? g.link, talks = (g: Guest) => g.tor || !!g.direct;
-  const picturesTo = (g: Guest) => g.direct?.[1] ?? (g.tor ? g.pictures : undefined);
+  const main = (g: Guest) => g.relay?.[0] ?? g.link, talks = (g: Guest) => g.tor || !!g.relay;
+  const picturesTo = (g: Guest) => g.relay?.[1] ?? (g.tor ? g.pictures : undefined);
   const everyone = (m: Message, except?: number) => { for (const [id, g] of guests) if (id !== except) main(g).send(m); };
   const askWholePicture = (id: number, slow: boolean) => {
     const guest = guests.get(id), link = guest && picturesTo(guest); if (!link || performance.now() - guest.askedAt < 2000) return;
@@ -87,53 +86,53 @@ async function openRoom(name: string) {
       setSource(id, sourceOf(m));
     } else if (m.t === "pong") roundTrips[id] = Math.max(0, performance.now() - Number(m.at));
     else if (m.t === "signal") void guests.get(id)?.way?.receive(m.signal);
-    else if (m.t === "no direct") { guests.get(id)?.stuck?.("No direct connection"); guests.get(id)?.blame?.theirs(m.network, m.heard, m.ports); }
+    else if (m.t === "no relay") guests.get(id)?.failed?.(m.why, false);
     else if (m.t === "tor") throughTor(id);
   };
   const throughTor = (id: number) => {
     const guest = guests.get(id); if (!guest || guest.tor) return;
     guest.tor = true; offers.delete(id); notes.delete(id); log(`${nameOf(id)}: going on through Tor`); showWays();
-    if (!guest.direct) { guest.pictures?.restart(); startPictures(id); }
+    if (!guest.relay) { guest.pictures?.restart(); startPictures(id); }
   };
   const leave = (id: number) => {
     const guest = guests.get(id); if (!guest) return;
     guests.delete(id); guest.way?.stop();
-    for (const link of [guest.link, guest.pictures, ...guest.direct ?? []]) link?.close();
-    delete roundTrips[id]; lines.delete(id); directIds.delete(id); notes.delete(id); offers.delete(id);
+    for (const link of [guest.link, guest.pictures, ...guest.relay ?? []]) link?.close();
+    delete roundTrips[id]; lines.delete(id); relayIds.delete(id); notes.delete(id); offers.delete(id);
     everyone({ t: "left", id }); removeMember(id); sound.chime(false);
   };
-  const goDirect = (id: number, guest: Guest) => {
-    const stuck = guest.stuck = (text: string) => {
-      if (guest.tor || guest.direct) return;
-      notes.set(id, text); offers.set(id, () => { guest.link.send({ t: "tor" }); throughTor(id); }); showWays();
+  const goRelay = (id: number, guest: Guest, server: RTCIceServer) => {
+    const tell = (text: string) => log(`TURN, ${nameOf(id)}: ${text}`);
+    const failed = guest.failed = (why: unknown, mine = true) => {
+      if (guest.relay) return;
+      guest.way?.stop(); if (mine) guest.link.send({ t: "no relay", why });
+      const text = `NO CONNECTION, ${explain(why, mine ? "YOUR side" : `the side of ${nameOf(id)}`)}`; tell(text);
+      if (!guest.tor) { notes.set(id, text); offers.set(id, () => { guest.link.send({ t: "tor" }); throughTor(id); }); showWays(); }
     };
-    const blame = guest.blame = createBlame(() => nameOf(id), (text, packets, details) => { for (const line of [`WHO IS IN THE WAY: ${text}`, ...packets ? [packets] : [], ...details]) log(`Direct, ${nameOf(id)}: ${line}`); stuck(`No direct connection: ${text}`); });
-    const failed = (why: string, found?: Check, heard?: boolean) => { log(`Direct, ${nameOf(id)}: failed, ${why}`); guest.link.send({ t: "no direct", network: found?.network, heard, ports: found?.ports }); stuck(`No direct connection: ${why}`); tellMySide(found); blame.mine(found, heard); };
     const lost = () => {
-      if (!guest.direct) return;
-      const old = guest.direct; guest.direct = undefined; for (const link of old) link.close();
+      if (!guest.relay) return;
+      const old = guest.relay; guest.relay = undefined; for (const link of old) link.close();
       if (!guests.has(id)) return;
       if (!guest.link.alive()) return leave(id);
-      log(`Direct, ${nameOf(id)}: broke, trying again`); lines.delete(id); directIds.delete(id); blame.reset();
+      tell("broke, trying again"); lines.delete(id); relayIds.delete(id);
       if (guest.tor) { guest.pictures?.restart(); startPictures(id); }
       else { notes.set(id, TRYING); members.get(id)?.screen.hide(); passPicture(id, PICTURE_OFF); }
       showWays();
       setTimeout(() => { if (guests.has(id)) void guest.way?.call(); }, 3000);
     };
-    guest.way = createDirect(signal => guest.link.send({ t: "signal", signal }), {
+    guest.way = createRelay(signal => guest.link.send({ t: "signal", signal }), {
       open([voice, pictures]) {
         if (!guests.has(id)) return;
-        guest.direct = [
+        guest.relay = [
           createLink(voice, { message: m => takeMessage(id, m), sound: (_, packet) => takeSound(id, packet), end: lost }),
           createLink(pictures, { message() {}, picture: (_, packet) => takePicture(id, packet), end: lost })
         ];
-        log(`Direct, ${nameOf(id)}: OPEN`);
-        directIds.add(id); notes.delete(id); offers.delete(id); showWays(); startPictures(id);
+        tell("OPEN");
+        relayIds.add(id); notes.delete(id); offers.delete(id); showWays(); startPictures(id);
       },
-      log: text => log(`Direct, ${nameOf(id)}: ${text}`), stats: stats => lines.set(id, stats),
-      failed,
-      closed() { if (!guest.direct) failed("the direct connection broke"); }
-    }, ownServer);
+      log: tell, stats: stats => lines.set(id, stats), failed,
+      closed() { failed("lost"); } // an open one ends with its links
+    }, server);
     notes.set(id, TRYING);
     void guest.way.call();
   };
@@ -151,18 +150,19 @@ async function openRoom(name: string) {
             if (guests.size + 1 >= MAX_MEMBERS) return link.send({ t: "full" });
             id = next++; if (next > 255) next = 2;
             const guestName = cleanName(m.name), token = crypto.randomUUID();
-            link.send({ t: "welcome", version: VERSION, id, token, direct: directRoom, server: directRoom && m.direct === true ? ownServer : undefined, members: [{ id: 1, name, ...mySource() }, ...[...guests].map(([id, g]) => ({ id, name: g.name, ...sourceOf(members.get(id)) }))] });
-            const guest: Guest = { name: guestName, link, token, tor: !(directRoom && m.direct === true), askedAt: -Infinity };
+            const server = relayRoom && m.relay === true ? ownServer : undefined;
+            link.send({ t: "welcome", version: VERSION, id, token, server, members: [{ id: 1, name, ...mySource() }, ...[...guests].map(([id, g]) => ({ id, name: g.name, ...sourceOf(members.get(id)) }))] });
+            const guest: Guest = { name: guestName, link, token, tor: !server, askedAt: -Infinity };
             guests.set(id, guest);
             everyone({ t: "joined", id, name: guestName, ...sourceOf(m) }, id);
-            if (!guest.tor) goDirect(id, guest);
+            if (server) goRelay(id, guest, server);
             addMember(id, guestName, sourceOf(m)); sound.chime(true);
           } else if (m.t === "pictures") {
             const owner = guests.get(Number(m.id));
             if (!owner || owner.token !== m.token) return link.close();
             picturesOf = Number(m.id);
             const old = owner.pictures; owner.pictures = link; old?.close();
-            if (owner.tor && !owner.direct) startPictures(picturesOf);
+            if (owner.tor && !owner.relay) startPictures(picturesOf);
           }
         },
         sound(_, packet) { if (id) takeSound(id, packet); },
@@ -171,9 +171,9 @@ async function openRoom(name: string) {
           const owner = guests.get(picturesOf);
           if (owner?.pictures === link) {
             owner.pictures = undefined;
-            if (!owner.direct) { members.get(picturesOf)?.screen.hide(); passPicture(picturesOf, PICTURE_OFF); }
+            if (!owner.relay) { members.get(picturesOf)?.screen.hide(); passPicture(picturesOf, PICTURE_OFF); }
           }
-          if (id && !guests.get(id)?.direct) leave(id);
+          if (id && !guests.get(id)?.relay) leave(id);
         }
       });
     }
@@ -187,7 +187,7 @@ async function openRoom(name: string) {
   announce = () => everyone({ t: "source", id: 1, ...mySource() });
   watchers = () => [...guests.values()].flatMap(g => picturesTo(g) ?? []);
   sound.onPacket = packet => { for (const g of guests.values()) if (talks(g)) main(g).sound(1, packet); };
-  setInterval(() => { everyone({ t: "ping", at: performance.now(), roundTrips, direct: [...directIds], waiting: [...guests].flatMap(([id, g]) => talks(g) ? [] : id) }); }, 3000);
+  setInterval(() => { everyone({ t: "ping", at: performance.now(), roundTrips, relay: [...relayIds], waiting: [...guests].flatMap(([id, g]) => talks(g) ? [] : id) }); }, 3000);
   showRoom(name, service.address.replace(/\.onion$/, ""));
 }
 
@@ -204,18 +204,20 @@ async function enterRoom(client: any, name: string, address: string, attempts: n
     catch (e) { if (attempt >= attempts) throw new Error(`The room was not found: ${reason(e)}`); await pause(3000); }
   }
   await new Promise<void>((ok, fail) => {
-    let inside = false, full = false, throughTor = true, pictures: Link | undefined, direct: [Link, Link] | undefined, way: ReturnType<typeof createDirect> | undefined;
-    const main = () => direct?.[0] ?? host;
+    let inside = false, full = false, throughTor = true, pictures: Link | undefined, relay: [Link, Link] | undefined, way: ReturnType<typeof createRelay> | undefined;
+    const main = () => relay?.[0] ?? host;
     const goOn = () => {
       if (throughTor) return;
       throughTor = choseTor = true; offers.clear(); notes.delete(myId); log("Going on through Tor"); showWays();
-      if (!direct) { pictures?.restart(); camera?.wholePicture(); }
+      if (!relay) { pictures?.restart(); camera?.wholePicture(); }
     };
-    const stuck = (text: string) => {
-      if (throughTor || direct) return;
-      notes.set(myId, text); offers.set(1, () => { host.send({ t: "tor" }); goOn(); }); showWays();
+    const tell = (text: string) => log(`TURN, room: ${text}`);
+    const failed = (why: unknown, mine = true) => {
+      if (relay) return;
+      way?.stop(); if (mine) host.send({ t: "no relay", why });
+      const text = `NO CONNECTION, ${explain(why, mine ? "YOUR side" : `the side of ${nameOf(1)}`)}`; tell(text);
+      if (!throughTor) { notes.set(myId, text); offers.set(1, () => { host.send({ t: "tor" }); goOn(); }); showWays(); }
     };
-    const blame = createBlame(() => nameOf(1), (text, packets, details) => { for (const line of [`WHO IS IN THE WAY: ${text}`, ...packets ? [packets] : [], ...details]) log(`Direct, room: ${line}`); stuck(`No direct connection: ${text}`); });
     const takeSound = (from: number, packet: Uint8Array) => members.get(from)?.player.play(packet);
     const takePicture = (from: number, packet: Uint8Array) => members.get(from)?.screen.play(packet);
     const takeWish = (m: Message) => { if (m.t === "whole picture") { camera?.wholePicture(); if (m.slow) camera?.slowDown(); } };
@@ -224,12 +226,12 @@ async function enterRoom(client: any, name: string, address: string, attempts: n
       if (m.t === "source") setSource(Number(m.id), sourceOf(m));
       if (m.t === "left") { removeMember(Number(m.id)); sound.chime(false); }
       if (m.t === "signal") void way?.receive(m.signal);
-      if (m.t === "no direct" && way) { stuck("No direct connection"); blame.theirs(m.network, m.heard, m.ports); }
+      if (m.t === "no relay" && way) failed(m.why, false);
       if (m.t === "tor") goOn();
       if (m.t === "ping") {
         waitingIds = new Set((Array.isArray(m.waiting) ? m.waiting : []).map(Number));
         roundTrips = m.roundTrips ?? {}; main().send({ t: "pong", at: m.at });
-        directIds = new Set((Array.isArray(m.direct) ? m.direct : []).map(Number)); if (direct) directIds.add(myId); else directIds.delete(myId);
+        relayIds = new Set((Array.isArray(m.relay) ? m.relay : []).map(Number)); if (relay) relayIds.add(myId); else relayIds.delete(myId);
         showWays();
       }
     };
@@ -243,7 +245,7 @@ async function enterRoom(client: any, name: string, address: string, attempts: n
           await new Promise<void>(over => {
             const opened = pictures = createLink(second, {
               message: takeWish, picture: takePicture,
-              end() { pictures = undefined; if (!direct) for (const m of members.values()) m.screen.hide(); over(); }
+              end() { pictures = undefined; if (!relay) for (const m of members.values()) m.screen.hide(); over(); }
             });
             opened.send({ t: "pictures", id: myId, token });
             camera?.wholePicture();
@@ -253,35 +255,33 @@ async function enterRoom(client: any, name: string, address: string, attempts: n
         await pause(3000);
       }
     };
-    const goDirect = (server?: RTCIceServer) => {
-      const failed = (why: string, found?: Check, heard?: boolean) => { log(`Direct, room: failed, ${why}`); host.send({ t: "no direct", network: found?.network, heard, ports: found?.ports }); stuck(`No direct connection: ${why}`); tellMySide(found); blame.mine(found, heard); };
+    const goRelay = (server: RTCIceServer) => {
       const lost = () => {
-        if (!direct) return;
-        const old = direct; direct = undefined; for (const link of old) link.close();
+        if (!relay) return;
+        const old = relay; relay = undefined; for (const link of old) link.close();
         if (!inside) return;
         if (!host.alive()) return over();
-        log("Direct, room: broke, trying again"); lines.clear(); directIds.delete(myId); blame.reset();
+        tell("broke, trying again"); lines.clear(); relayIds.delete(myId);
         if (throughTor) { pictures?.restart(); camera?.wholePicture(); }
         else { notes.set(myId, TRYING); for (const m of members.values()) m.screen.hide(); }
         showWays();
       };
-      way = createDirect(signal => host.send({ t: "signal", signal }), {
+      way = createRelay(signal => host.send({ t: "signal", signal }), {
         open([voice, shown]) {
           if (!inside) return;
-          direct = [createLink(voice, { message: takeMessage, sound: takeSound, end: lost }), createLink(shown, { message: takeWish, picture: takePicture, end: lost })];
-          log("Direct, room: OPEN");
-          directIds.add(myId); notes.delete(myId); offers.clear(); showWays(); camera?.wholePicture();
+          relay = [createLink(voice, { message: takeMessage, sound: takeSound, end: lost }), createLink(shown, { message: takeWish, picture: takePicture, end: lost })];
+          tell("OPEN");
+          relayIds.add(myId); notes.delete(myId); offers.clear(); showWays(); camera?.wholePicture();
         },
-        log: text => log(`Direct, room: ${text}`), stats: stats => lines.set(1, stats),
-        failed,
-        closed() { if (!direct) failed("the direct connection broke"); }
+        log: tell, stats: stats => lines.set(1, stats), failed,
+        closed() { failed("lost"); } // an open one ends with its links
       }, server);
       notes.set(myId, TRYING);
     };
     const over = () => {
       if (!inside) return;
-      inside = false; way?.stop(); pictures?.close(); for (const link of direct ?? []) link.close();
-      sound.onPacket = undefined; watchers = () => []; directIds.clear(); waitingIds.clear(); notes.clear(); offers.clear(); lines.clear();
+      inside = false; way?.stop(); pictures?.close(); for (const link of relay ?? []) link.close();
+      sound.onPacket = undefined; watchers = () => []; relayIds.clear(); waitingIds.clear(); notes.clear(); offers.clear(); lines.clear();
       for (const id of [...members.keys()]) removeMember(id);
       status("The connection broke. Entering again…", true);
       void enterRoom(client, name, address, 8).catch(() => { status("The room is gone. Ask for a new link."); keepAwake(false); });
@@ -294,14 +294,12 @@ async function enterRoom(client: any, name: string, address: string, attempts: n
         if (m.t === "welcome" && !inside) {
           inside = true; myId = Number(m.id);
           showRoom(name, address);
-          throughTor = !directRoom || choseTor || m.direct !== true;
-          if (!throughTor) {
-            goDirect(roomServer = chooseServer(m.server));
-            if (roomServer !== ownServer) void checkMySide(roomServer);
-          }
+          // Only who chose the TURN server connects to it, whatever the room sends. In a room through Tor the answer has none.
+          const server = relayRoom && !choseTor && m.server ? ownServer ?? checkGiven(m.server) : undefined; throughTor = !server;
+          if (server) goRelay(server); else if (m.server) host.send({ t: "tor" });
           for (const other of m.members) addMember(Number(other.id), cleanName(other.name), sourceOf(other));
-          sound.onPacket = packet => { if (direct || throughTor) main().sound(myId, packet); };
-          watchers = () => [direct?.[1] ?? (throughTor ? pictures : undefined)].flatMap(link => link ?? []);
+          sound.onPacket = packet => { if (relay || throughTor) main().sound(myId, packet); };
+          watchers = () => [relay?.[1] ?? (throughTor ? pictures : undefined)].flatMap(link => link ?? []);
           void openPictures(String(m.token));
           ok();
         } else if (inside) takeMessage(m);
@@ -309,11 +307,11 @@ async function enterRoom(client: any, name: string, address: string, attempts: n
       sound: takeSound,
       end() {
         if (!inside) { if (!full) fail(new Error("The room closed the connection.")); return; }
-        if (!direct) over();
+        if (!relay) over();
       }
     });
     announce = () => main().send({ t: "source", ...mySource() });
-    host.send({ t: "hello", version: VERSION, name, ...mySource(), direct: directRoom && !choseTor });
+    host.send({ t: "hello", version: VERSION, name, ...mySource(), relay: relayRoom && !choseTor });
   });
 }
 
@@ -378,7 +376,7 @@ async function changeCamera() {
   if (camera) { camera.stop(); camera = undefined; delete myCard.dataset.video; showMyPicture(); for (const link of watchers()) link.picture(myId, PICTURE_OFF); }
   if (!screen && wanted === "off") return;
   try {
-    const opened = await openCamera(screen ?? wanted, directRoom, screen ? screenLimits : limits, myCard.querySelector("video")!,
+    const opened = await openCamera(screen ?? wanted, relayRoom, screen ? screenLimits : limits, myCard.querySelector("video")!,
       packet => { for (const link of watchers()) if (link.picture(myId, packet)) camera?.wholePicture(); },
       () => { if (mine === cameraRequest && screen) void share(undefined); else if (mine === cameraRequest) { cameraList.value = "off"; void changeCamera().then(() => { $("camera-error").textContent = "The camera was disconnected."; }); } });
     if (mine !== cameraRequest) return opened.stop();
@@ -484,7 +482,7 @@ function addMember(id: number, name: string, source: Source) {
   canvas.after(full);
   const player = sound.createPlayer(); card.append(makeVolume(name, player));
   const screen = createScreen(canvas, player.delay, visible => { if (visible) card.dataset.video = ""; else delete card.dataset.video; });
-  members.set(id, { id, name, ...source, direct: false, card, screen, player }); log(`${name} is in the room`);
+  members.set(id, { id, name, ...source, relayed: false, card, screen, player }); log(`${name} is in the room`);
   showWays();
 }
 function setSource(id: number, source: Source) {
@@ -506,7 +504,7 @@ function removeMember(id: number) {
 function refresh(member: Member) {
   member.card.toggleAttribute("data-muted", member.muted); member.card.toggleAttribute("data-screen", member.sharing);
   member.card.querySelector(".quality")!.textContent = describe(member.screen.stats());
-  member.card.querySelector(".way")!.textContent = member.direct ? wayName(member.id) : notes.get(member.id) ?? notes.get(myId) ?? (waitingIds.has(member.id) ? "Not connected yet" : "Through Tor");
+  member.card.querySelector(".way")!.textContent = member.relayed ? "Through the TURN server" : notes.get(member.id) ?? notes.get(myId) ?? (waitingIds.has(member.id) ? "Not connected yet" : "Through Tor");
   member.card.querySelector<HTMLElement>(".go-on")!.hidden = !offers.has(member.id);
   const state = member.card.querySelector<HTMLElement>(".state")!;
   const { bufferMs, breaks, silentMs } = member.player.stats();
@@ -520,31 +518,13 @@ function refresh(member: Member) {
 // The parts of the delay, so that it is clear which one is to blame.
 const heardBreaks = new Map<number, number>();
 let mySize = "";
-// Whether this side can connect directly. It asks the STUN servers, which see the IP address, so by itself it only runs for who chose
-// a direct call.
-let mySide: string[] = [], check = 0, checked: Check | undefined, checkedWith: RTCIceServer | undefined;
-async function checkMySide(server?: RTCIceServer) {
-  const mine = ++check; checked = undefined; checkedWith = server;
-  showNow(mySide = ["Direct connection possible: checking…"]);
-  const found = await checkDirect(server); if (mine === check) tellMySide(found);
-}
-// A failed call measures again, and the panel must not go on showing what was true before it.
-function tellMySide(found?: Check) {
-  if (!found) return;
-  const text = tellCheck(checked = { own: checked?.own, ...found }, checkedWith), kind = (navigator as any).connection?.type; if (kind) text.push(`  your network: ${kind}`);
-  check++; showNow(mySide = text); for (const line of text) log(line);
-}
-$("debug-direct").onclick = () => {
-  if (!directRoom && !confirm("The STUN servers of Cloudflare, Google, Nextcloud and Telnyx, and your own one if you entered it, will see your IP address. Check now?")) return;
-  try { void checkMySide(roomServer ?? readOwnServer()); } catch (e) { log(reason(e)); }
-};
 function showNumbers() {
-  const text = [...mySide];
+  const text: string[] = [];
   for (const m of members.values()) {
     const s = m.player.stats(), way = ((roundTrips[m.id] ?? 0) + (roundTrips[myId] ?? 0)) / 2, line = lines.get(m.id), ms = Math.round;
     const before = heardBreaks.get(m.id) ?? 0; heardBreaks.set(m.id, s.breaks);
     if (s.breaks > before) log(`${m.name}: the voice ran dry, the reserve is now ${ms(s.targetMs)} ms`);
-    text.push(`${m.name}: ${m.direct ? "direct" : "Tor"}`,
+    text.push(`${m.name}: ${m.relayed ? "TURN" : "Tor"}`,
       s.silentMs === Infinity ? "  no voice yet" : `  voice delay ${ms(way + 60 + s.bufferMs + s.speakersMs)} ms = line ${ms(way)} + packet 60 + reserve ${ms(s.bufferMs)} + speakers ${ms(s.speakersMs)}`,
       `  lost packets ${s.lost}, ran dry ${s.breaks}, last voice ${s.silentMs === Infinity ? "never" : `${ms(s.silentMs)} ms ago`}`);
     const picture = describe(m.screen.stats()); if (picture) text.push(`  picture ${picture}`);
@@ -570,7 +550,7 @@ function showRoom(name: string, address: string) {
   if (myCard) return;
   $("enter").hidden = $("about").hidden = true; $("room").hidden = false;
   $<HTMLInputElement>("invite").value = location.protocol === "file:" ? address : `${location.href.split("#")[0]}#${address}`;
-  if (directRoom) $<HTMLInputElement>("invite").value += DIRECT_MARK;
+  if (relayRoom) $<HTMLInputElement>("invite").value += RELAY_MARK;
   $("controls").before($("devices"));
   myCard = makeCard(name, true); showMySource(); void keepAwake(true);
   setInterval(() => {
@@ -586,34 +566,31 @@ function showRoom(name: string, address: string) {
   void changeCamera();
 }
 
-// The member's own STUN or TURN server for direct rooms. It is not in the room link and not in the log. The creator's one is given
-// through Tor to the guests who come in directly. They use it for this call and do not save it.
+// The member's own TURN server. It is not in the room link and not in the log. The creator's one is given through Tor to the guests who
+// chose to connect through it. They use it for this call and do not save it. A guest's own one comes first.
 const ownFields = ["server", "server-login", "server-password"].map(id => $<HTMLInputElement>(id)), OWN_KEY = "own server";
-const OWN_ADDRESS = /^(?:stun:|turns?:)(?:[a-z0-9.-]+|\[[0-9a-f:]+\])(?::(\d{1,5}))?$/, TRANSPORT = /^(turns?:.*)\?transport=(?:udp|tcp)$/;
-try { (JSON.parse(localStorage.getItem(OWN_KEY) ?? "[]") as unknown[]).slice(0, 3).forEach((value, i) => { ownFields[i]!.value = String(value); }); } catch { /* no storage, or not ours */ }
+const OWN_ADDRESS = /^turns?:(?:[a-z0-9.-]+|\[[0-9a-f:]+\])(?::(\d{1,5}))?$/, TRANSPORT = /\?transport=(?:udp|tcp)$/;
+try {
+  const saved = JSON.parse(localStorage.getItem(OWN_KEY) ?? "[]") as unknown[];
+  if (!String(saved[0]).startsWith("stun:")) saved.slice(0, 3).forEach((value, i) => { ownFields[i]!.value = String(value); }); // older pages also took those
+} catch { /* no storage, or not ours */ }
 $<HTMLDetailsElement>("own-server").open = !!ownFields[0]!.value;
-function checkServer(address: string, username: string, credential: string): RTCIceServer | undefined {
+function parseServer(address: string, username: string, credential: string): RTCIceServer | undefined {
   if (!address) return;
-  const urls = /^(stun|turns?):/.test(address) ? address : `turn:${address}`, found = OWN_ADDRESS.exec(urls.replace(TRANSPORT, "$1"));
-  if (!found || found[1] && !(+found[1] > 0 && +found[1] < 65536)) throw new Error("Your own server: the address must look like turn:relay.example.com:3478.");
-  if (!urls.startsWith("turn")) return { urls };
-  if (!(username && credential)) throw new Error("Your own server: TURN needs a login and a password. For a STUN server write stun: before the address.");
+  const urls = /^turns?:/.test(address) ? address : `turn:${address}`, found = OWN_ADDRESS.exec(urls.replace(TRANSPORT, ""));
+  if (!found || found[1] && !(+found[1] > 0 && +found[1] < 65536)) throw new Error("Your TURN server: the address must look like turn:relay.example.com:3478.");
+  if (!(username && credential)) throw new Error("Your TURN server needs a login and a password.");
   return { urls, username, credential };
 }
 function readOwnServer() {
-  const server = checkServer(ownFields[0]!.value.trim().toLowerCase(), ownFields[1]!.value.trim(), ownFields[2]!.value);
-  try { if (server) localStorage.setItem(OWN_KEY, JSON.stringify([server.urls, server.username ?? "", server.credential ?? ""])); else localStorage.removeItem(OWN_KEY); } catch { /* works for this visit only */ }
+  const server = parseServer(ownFields[0]!.value.trim().toLowerCase(), ownFields[1]!.value.trim(), ownFields[2]!.value);
+  try { if (server) localStorage.setItem(OWN_KEY, JSON.stringify([server.urls, server.username, server.credential])); else localStorage.removeItem(OWN_KEY); } catch { /* works for this visit only */ }
   return server;
 }
-// The guest's own TURN server comes first, then the TURN server of the room, the guest's own STUN server and the one of the room. What
-// came from the room is checked like typed text.
-function chooseServer(given: any): RTCIceServer | undefined {
-  if (ownServer?.credential) return ownServer;
-  try {
-    const server = checkServer(String(given?.urls ?? ""), String(given?.username ?? ""), String(given?.credential ?? ""));
-    if (server && (server.credential || !ownServer)) { log("The room gave its STUN or TURN server"); return server; }
-  } catch { log("The room gave a STUN or TURN server with a wrong address, it is not used"); }
-  return ownServer;
+// What came from the room is checked like typed text.
+function checkGiven(given: any): RTCIceServer | undefined {
+  try { return parseServer(String(given.urls ?? ""), String(given.username ?? ""), String(given.credential ?? "")); }
+  catch { log("The room gave a wrong TURN server, it is not used"); }
 }
 
 // The member's own way into the Tor network instead of Snowflake (see server/). The file page keeps it under the same name.
@@ -637,10 +614,10 @@ function useBridge(): boolean {
 const invited = location.hash.slice(1);
 const code = $<HTMLInputElement>("code"), connection = $<HTMLSelectElement>("connection");
 const lastPart = () => code.value.trim().split("#").pop()!;
-const read = () => { const address = lastPart().replace(DIRECT_MARK, "").replace(/\.onion$/, ""); if (!ADDRESS.test(address)) throw new Error("This is not a room link."); return address; };
-// A direct room shows the IP address, so the guest chooses before anything is connected.
-code.oninput = () => { const direct = lastPart().endsWith(DIRECT_MARK); $("direct-choice").hidden = !direct; $("join").hidden = direct; };
-const isInvited = ADDRESS.test(invited.replace(DIRECT_MARK, ""));
+const read = () => { const address = lastPart().replace(MARKS, "").replace(/\.onion$/, ""); if (!ADDRESS.test(address)) throw new Error("This is not a room link."); return address; };
+// The TURN server sees the IP address, so the guest chooses before anything is connected.
+code.oninput = () => { const relay = lastPart().endsWith(RELAY_MARK); $("relay-choice").hidden = !relay; $("join").hidden = relay; };
+const isInvited = ADDRESS.test(invited.replace(MARKS, ""));
 if (isInvited) {
   // A guest with a link only chooses the devices. Nothing connects before the click: Tor traffic must not start from an opened link.
   code.value = invited; $("opening").hidden = $("code-label").hidden = code.hidden = true;
@@ -650,7 +627,10 @@ if (isInvited) {
 }
 $<HTMLDetailsElement>("advanced").open = !isInvited && !!(bridgeField.value || ownFields[0]!.value);
 code.oninput(new Event("input"));
-connection.onchange = () => { $("direct-hint").hidden = connection.value !== "direct"; };
+connection.onchange = () => {
+  const relay = connection.value === "relay"; $("relay-hint").hidden = !relay;
+  if (relay) $<HTMLDetailsElement>("advanced").open = $<HTMLDetailsElement>("own-server").open = true;
+};
 connection.onchange(new Event("change"));
 
 async function enter(run: (name: string) => Promise<void>) {
@@ -669,10 +649,19 @@ async function enter(run: (name: string) => Promise<void>) {
     buttons.forEach(b => { b.disabled = false; });
   }
 }
-$("open").onclick = () => enter(async name => { directRoom = connection.value === "direct"; if (directRoom) void checkMySide(ownServer = readOwnServer()); await openRoom(name); });
-const join = (direct: boolean) => enter(async name => { const address = read(); directRoom = direct; if (direct) void checkMySide(ownServer = readOwnServer()); await joinRoom(name, address); });
+$("open").onclick = () => enter(async name => {
+  relayRoom = connection.value === "relay";
+  if (relayRoom) {
+    ownServer = readOwnServer(); if (!ownServer) throw new Error("Enter the address, the login and the password of your TURN server.");
+    // Everything goes through this tab, so without the server the room would be of no use.
+    status("Checking the TURN server…", true);
+    const why = await checkServer(ownServer, text => log(`TURN: ${text}`)); if (why) throw new Error(explain(why, "YOUR side"));
+  }
+  await openRoom(name);
+});
+const join = (relay: boolean) => enter(async name => { const address = read(); relayRoom = relay; if (relay) ownServer = readOwnServer(); await joinRoom(name, address); });
 $("join").onclick = $("join-tor").onclick = () => join(false);
-$("join-direct").onclick = () => join(true);
+$("join-relay").onclick = () => join(true);
 $("copy").onclick = async () => {
   const input = $<HTMLInputElement>("invite");
   try { await navigator.clipboard.writeText(input.value); } catch { input.select(); document.execCommand("copy"); }

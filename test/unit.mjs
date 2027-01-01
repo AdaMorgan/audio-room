@@ -1,4 +1,4 @@
-// node --test test/unit.mjs: the bridge and the file transfer without the Tor network
+// node --test test/unit.mjs: the bridge, the file transfer and what the two sides of a call tell each other, without any network
 import assert from "node:assert/strict";
 import http from "node:http";
 import net from "node:net";
@@ -6,6 +6,7 @@ import { test } from "node:test";
 import { attachRelayBridge } from "../server/relay-bridge.mjs";
 import { fetchFile } from "../src/files/fetch-file.ts";
 import { serveFile } from "../src/files/serve-file.ts";
+import { explain, onlyRelay } from "../src/room/relay.ts";
 import { reachable } from "../src/tor/public-bridges.ts";
 
 const listen = (server) => new Promise((resolve) => server.listen(0, "127.0.0.1", () => resolve(server.address().port)));
@@ -139,6 +140,18 @@ test("the second public bridge is used only when the first one is closed", async
     assert.match(said.at(-1), /bridge 3 answers/);
     assert.equal((await choose()).url, "refused");
   } finally { globalThis.WebSocket = real; }
+});
+
+test("nothing but the address at the TURN server goes to the other side", () => {
+  const relay = "a=candidate:1 1 udp 9 198.51.100.7 5000 typ relay raddr", rest = "rport 0 generation 0";
+  const sdp = ["v=0", "c=IN IP4 203.0.113.5", "a=candidate:2 1 udp 9 192.168.0.2 4000 typ host", `${relay} 203.0.113.5 rport 4001 generation 0`,
+    "a=candidate:3 1 udp 9 203.0.113.5 4001 typ srflx raddr 192.168.0.2 rport 4000", "a=candidate:4 1 udp 9 2001:db8::5 4001 typ host", "a=mid:0", ""].join("\r\n");
+  assert.equal(onlyRelay(sdp), ["v=0", "c=IN IP4 0.0.0.0", `${relay} 0.0.0.0 ${rest}`, "a=mid:0", ""].join("\r\n"));
+});
+
+test("a reason from the other side is shown only when it is a known one", () => {
+  assert.match(explain("refused", "the side of Max"), /^the side of Max: the TURN server refuses it/);
+  for (const why of ["<img>", "toString", undefined, {}]) assert.equal(explain(why, "the side of Max"), "the side of Max: something went wrong");
 });
 
 test("a write error stops all circuits", async () => {

@@ -5,8 +5,8 @@
   "imports": { "#tor": "./src/tor/client.ts" },
   "scripts": {
     "build": "node build.mjs",
-    "check": "tsc --noEmit --strict --skipLibCheck --allowImportingTsExtensions --target es2022 --lib es2022,dom,dom.iterable --moduleResolution bundler --module esnext src/room/ui.ts src/room/direct-frame.ts src/files/page.ts src/tor/worker.ts src/tor/node-shims.d.ts",
-    "test": "node --test test/unit.mjs && node test/blame.mjs && node test/direct.mjs",
+    "check": "tsc --noEmit --strict --skipLibCheck --allowImportingTsExtensions --target es2022 --lib es2022,dom,dom.iterable --moduleResolution bundler --module esnext src/room/ui.ts src/room/relay-frame.ts src/files/page.ts src/tor/worker.ts src/tor/node-shims.d.ts",
+    "test": "node --test test/unit.mjs && node test/calls.mjs",
     "files": "node build.mjs && node server/server.mjs"
   },
   "dependencies": {

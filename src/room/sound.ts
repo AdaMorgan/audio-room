@@ -3,7 +3,7 @@ const RATE = 48_000;
 const PACKET_MS = 60;
 const VOICE = 24_000, SCREEN_THROUGH_TOR = 32_000, MUSIC = 64_000; // bits per second. With MUSIC through Tor the pictures stopped and the voice broke more often.
 const PACKET = RATE * PACKET_MS / 1000;
-const TOR_BUFFER = 0.4, DIRECT_BUFFER = 0.12; // seconds of sound kept in reserve
+const TOR_BUFFER = 0.4, FAST_BUFFER = 0.12; // seconds of sound kept in reserve
 
 // Runs on the audio thread. "recorder" hands out packets, "player" keeps a buffer that hides the uneven delivery of Tor.
 const WORKLET = `
@@ -22,8 +22,8 @@ registerProcessor("recorder", class extends AudioWorkletProcessor {
 });
 registerProcessor("player", class extends AudioWorkletProcessor {
   parts = []; at = 0; queued = 0; playing = false; target = ${RATE * TOR_BUFFER}; least = ${RATE * TOR_BUFFER * 0.75}; breaks = 0; calm = 0; tick = 0; alive = true;
-  direct = false; end = undefined; lost = 0; low = Infinity; excess = 0; late = 0;
-  // Direct only. Every two seconds: what lay unused in the reserve all that time is too much. It is skipped in a pause of the speech,
+  fast = false; end = undefined; lost = 0; low = Infinity; excess = 0; late = 0;
+  // On a fast line only. Every two seconds: what lay unused in the reserve all that time is too much. It is skipped in a pause of the speech,
   // or at once when there is a lot of it or no pause comes. The reserve itself shrinks too as long as nothing breaks.
   tidy(length) {
     this.low = Math.min(this.low, this.queued);
@@ -43,8 +43,8 @@ registerProcessor("player", class extends AudioWorkletProcessor {
     this.port.onmessage = ({ data }) => {
       if (!data) { this.alive = false; return; }
       if (data.start) { // the way of the sound has changed
-        this.direct = data.direct; this.end = undefined; this.low = Infinity; this.excess = 0; this.late = 0;
-        this.target = data.start; this.least = data.direct ? data.start : data.start * 0.75; this.calm = 0;
+        this.fast = data.fast; this.end = undefined; this.low = Infinity; this.excess = 0; this.late = 0;
+        this.target = data.start; this.least = data.fast ? data.start : data.start * 0.75; this.calm = 0;
         while (this.parts.length > 1 && this.queued > this.target) { this.queued -= this.parts.shift().samples.length - this.at; this.at = 0; }
         return;
       }
@@ -52,7 +52,7 @@ registerProcessor("player", class extends AudioWorkletProcessor {
       const gap = this.end === undefined ? 0 : Math.round((data.time - this.end) * ${RATE / 1000});
       if (gap > ${RATE * 0.01} && gap < ${RATE}) {
         this.lost += Math.round(gap / ${PACKET});
-        if (this.direct && this.playing) { this.parts.push({ samples: new Float32Array(gap), time: this.end }); this.queued += gap; }
+        if (this.fast && this.playing) { this.parts.push({ samples: new Float32Array(gap), time: this.end }); this.queued += gap; }
       }
       this.end = data.time + data.samples.length / ${RATE / 1000};
       this.parts.push(data); this.queued += data.samples.length;
@@ -70,12 +70,12 @@ registerProcessor("player", class extends AudioWorkletProcessor {
         if (!this.parts.length) {
           // Ran dry: wait for a larger buffer before playing again.
           this.playing = false; this.breaks++; this.calm = 0; this.low = Infinity; this.excess = 0;
-          this.target = Math.min(this.target * 1.4, this.direct ? ${RATE * 0.5} : ${RATE * 2}); break;
+          this.target = Math.min(this.target * 1.4, this.fast ? ${RATE * 0.5} : ${RATE * 2}); break;
         }
         out[i] = this.parts[0].samples[this.at++]; this.queued--;
         if (this.at === this.parts[0].samples.length) { this.parts.shift(); this.at = 0; this.skip(); }
       }
-      if (this.direct) { if (this.playing) this.tidy(out.length); }
+      if (this.fast) { if (this.playing) this.tidy(out.length); }
       else if ((this.calm += out.length) > ${RATE * 30}) { this.calm = 0; this.target = Math.max(this.target * 0.85, this.least); }
     }
     if (++this.tick % 20 === 0) this.port.postMessage({ queued: this.queued, breaks: this.breaks, target: this.target, lost: this.lost, moment });
@@ -144,11 +144,11 @@ export async function createSound(source: string, processing: Processing) {
     },
     error: e => console.error(e)
   });
-  let bitrate = 0, direct = false, high = false, screen: MediaStreamAudioSourceNode | undefined;
+  let bitrate = 0, fast = false, high = false, screen: MediaStreamAudioSourceNode | undefined;
   // The sound of a screen goes past the mute button, and leaves some room for the voice on top of it.
   const screenVolume = new GainNode(context, { gain: 0.7 }); screenVolume.connect(recorder);
   const setBitrate = () => {
-    const wanted = direct && (high || screen) ? MUSIC : screen ? SCREEN_THROUGH_TOR : VOICE;
+    const wanted = fast && (high || screen) ? MUSIC : screen ? SCREEN_THROUGH_TOR : VOICE;
     if (wanted === bitrate) return;
     encoder.configure({ codec: "opus", sampleRate: RATE, numberOfChannels: 1, bitrate: bitrate = wanted, opus: { frameDuration: PACKET_MS * 1000 } } as AudioEncoderConfig);
   };
@@ -177,8 +177,8 @@ export async function createSound(source: string, processing: Processing) {
       current = next; next.node.connect(mute);
     },
     level: () => levelOf(meter),
-    // Whether everyone who listens is connected directly, and whether the member wants the best sound then.
-    setQuality(allDirect: boolean, best: boolean) { direct = allDirect; high = best; setBitrate(); },
+    // Whether everyone who listens has a fast line, through a TURN server, and whether the member wants the best sound then.
+    setQuality(allFast: boolean, best: boolean) { fast = allFast; high = best; setBitrate(); },
     // Sends the sound of a shared screen together with the voice. Undefined, or a screen without sound, ends it.
     setScreen(mediaStream: MediaStream | undefined) {
       screen?.disconnect(); screen = undefined;
@@ -233,7 +233,7 @@ export async function createSound(source: string, processing: Processing) {
         },
         // Between the clock of the speaker and the moment it is heard here. Undefined while there is no sound.
         delay: () => performance.now() - delayAt < 3000 ? delay : undefined,
-        setDirect(direct: boolean) { node.port.postMessage({ direct, start: RATE * (direct ? DIRECT_BUFFER : TOR_BUFFER) }); },
+        setFast(fast: boolean) { node.port.postMessage({ fast, start: RATE * (fast ? FAST_BUFFER : TOR_BUFFER) }); },
         // 1 is as it came. A little gradually, or every step would click.
         setVolume(value: number) { volume.gain.setTargetAtTime(value, context.currentTime, 0.02); },
         level: () => levelOf(out),

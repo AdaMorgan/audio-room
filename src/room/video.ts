@@ -3,12 +3,12 @@
 // AV1 looks better than VP9 at the same rate, so it gets a smaller one. VP9 is for browsers without AV1 and for slow computers.
 // Level 4.0 of both is enough for cameras, level 5.1 for a screen of 3840×2160.
 const AV1 = "av01.0.08M.08", VP9 = "vp09.00.40.08", SCREEN_AV1 = "av01.0.13M.08", SCREEN_VP9 = "vp09.00.51.08", AV1_SHARE = 0.7;
-// A direct line reacts to too many pictures at once, and the voice waits in the same line, so there the limits are strict.
-const THROUGH_TOR = { fps: 15, maxRate: 800_000, growth: 1.08, fine: 300, slow: 600 }, DIRECT = { fps: 30, maxRate: 2_500_000, growth: 1.15, fine: 80, slow: 200 };
+// A fast line, through a TURN server, reacts to too many pictures at once, and the voice waits in the same line, so there the limits are strict.
+const THROUGH_TOR = { fps: 15, maxRate: 800_000, growth: 1.08, fine: 300, slow: 600 }, FAST = { fps: 30, maxRate: 2_500_000, growth: 1.15, fine: 80, slow: 200 };
 // Text on a screen needs many pixels and few pictures a second. A whole picture of a page of text is large (at 110 kbit/s about
 // 80 KB, at 1200 kbit/s 210 KB) and holds up the voice in Tor, so there the rate is low and the size never changes.
 // The member may ask for more than that, and then gets a higher rate too.
-const SCREEN_THROUGH_TOR = { ...THROUGH_TOR, fps: 5, maxRate: 250_000 }, SCREEN_DIRECT = { ...DIRECT, maxRate: 4_000_000 }, CHOSEN_RATE = { tor: 800_000, direct: 8_000_000 };
+const SCREEN_THROUGH_TOR = { ...THROUGH_TOR, fps: 5, maxRate: 250_000 }, SCREEN_FAST = { ...FAST, maxRate: 4_000_000 }, CHOSEN_RATE = { tor: 800_000, fast: 8_000_000 };
 const STILL_MS = 200; // a screen on which nothing moves is still sent so often, because every time it gets sharper
 const MAX_PACKET = 2_000_000; // a link breaks on a frame of more than 2 MB
 const MAX_WAITING = 150;
@@ -45,7 +45,7 @@ export type Limits = { width: number; fps: number };
 // The source is the id of a camera, "" for the default one, or a screen that the member has already chosen.
 export async function openCamera(source: string | MediaStream, large: boolean, limits: Limits, preview: HTMLVideoElement, onPacket: (packet: Uint8Array) => void, onLost: () => void) {
   if (!("VideoEncoder" in globalThis)) throw new Error("This browser cannot compress video. Use a recent Chrome, Edge or Firefox.");
-  const ofScreen = typeof source !== "string", viaTor = ofScreen ? SCREEN_THROUGH_TOR : THROUGH_TOR, direct = ofScreen ? SCREEN_DIRECT : DIRECT;
+  const ofScreen = typeof source !== "string", viaTor = ofScreen ? SCREEN_THROUGH_TOR : THROUGH_TOR, fast = ofScreen ? SCREEN_FAST : FAST;
   const av1 = ofScreen ? SCREEN_AV1 : AV1, vp9 = ofScreen ? SCREEN_VP9 : VP9;
   const stream = ofScreen ? source : await navigator.mediaDevices.getUserMedia({ video: { deviceId: source ? { exact: source } : undefined, width: { ideal: large ? 1280 : 640 }, height: { ideal: large ? 720 : 360 }, frameRate: { ideal: large ? 30 : 15 } } });
   const [track] = stream.getVideoTracks();
@@ -58,7 +58,7 @@ export async function openCamera(source: string | MediaStream, large: boolean, l
   const canvas = document.createElement("canvas"), draw = canvas.getContext("2d", { alpha: false })!, sent = counter();
   const fps = () => ofScreen ? limits.fps || way.fps : Math.min(way.fps, limits.fps || Infinity);
   // More than this gives a small picture nothing.
-  const maxRate = () => ofScreen ? (limits.width || limits.fps ? CHOSEN_RATE[way === direct ? "direct" : "tor"] : way.maxRate) : Math.min(way.maxRate, !limits.width ? Infinity : limits.width <= 320 ? 300_000 : 1_200_000);
+  const maxRate = () => ofScreen ? (limits.width || limits.fps ? CHOSEN_RATE[way === fast ? "fast" : "tor"] : way.maxRate) : Math.min(way.maxRate, !limits.width ? Infinity : limits.width <= 320 ? 300_000 : 1_200_000);
   let way = viaTor, rate = START_RATE, configured = 0, configuredFps = 0, resized = -Infinity, needKey = true, skipping = false, keyAt = 0, holdUntil = 0;
   // On a busy computer the encoder that the browser chooses sometimes fails with "Encoder initialization error", most often with a
   // screen. The one in software did not, so a screen starts with it, and a camera goes over to it after such an error.
@@ -129,7 +129,7 @@ export async function openCamera(source: string | MediaStream, large: boolean, l
     const frame = new VideoFrame(asItIs ? latest! : canvas, { timestamp: time * 1000 });
     encoder.encode(frame, { keyFrame }); frame.close();
   };
-  const timer = setInterval(tick, 1000 / (ofScreen ? 60 : (large ? direct : viaTor).fps));
+  const timer = setInterval(tick, 1000 / (ofScreen ? 60 : (large ? fast : viaTor).fps));
   // Who shows a screen looks at another window. In a hidden tab the timer runs only once a second and the preview is slow too, so
   // the pictures come from the track itself. Firefox cannot do this and sends fewer of them.
   if (Processor) void (async () => {
@@ -145,11 +145,11 @@ export async function openCamera(source: string | MediaStream, large: boolean, l
     adapt(lagMs: number) { rate = Math.min(maxRate(), Math.max(MIN_RATE, rate * (lagMs > 1500 ? 0.5 : lagMs > way.slow ? 0.8 : lagMs < way.fine && performance.now() > holdUntil ? way.growth : 1))); },
     // Someone further on cannot keep up.
     slowDown() { rate = Math.max(MIN_RATE, rate * 0.7); holdUntil = performance.now() + 6000; },
-    // Whether everyone who watches is connected directly.
-    setDirect(all: boolean) {
-      if (!all && way === direct) rate = Math.min(rate, START_RATE);
-      if (all && way !== direct && ofScreen) rate = 1_200_000; // the full size at once
-      way = all ? direct : viaTor;
+    // Whether everyone who watches has a fast line.
+    setFast(all: boolean) {
+      if (!all && way === fast) rate = Math.min(rate, START_RATE);
+      if (all && way !== fast && ofScreen) rate = 1_200_000; // the full size at once
+      way = all ? fast : viaTor;
     },
     // Whether everyone who watches knows AV1.
     setAv1(all: boolean) { wantsAv1 = all; },

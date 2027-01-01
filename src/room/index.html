@@ -64,7 +64,7 @@
 <body>
 <main>
   <div class="top"><h1>Audio room</h1><button id="debug-toggle" aria-controls="debug">Debug</button></div>
-  <p class="dim" id="about">Voice and video without a server of its own: through Tor or directly between browsers.</p>
+  <p class="dim" id="about">Voice and video between browsers: through Tor, or faster through your own TURN server.</p>
 
   <section id="enter" class="panel">
     <label for="name">Your name</label>
@@ -91,30 +91,30 @@
         <p class="hint">Turn echo suppression off only with headphones on. For music turn all three off.</p>
         <label for="sound-quality">Sound quality</label>
         <select id="sound-quality"><option value="voice">Voice</option><option value="high">High, for music</option></select>
-        <p class="hint">High works only while everyone is connected directly. Through Tor it would cause breaks.</p>
+        <p class="hint">High works only while everyone is connected through a TURN server. Through Tor it would cause breaks.</p>
         <label for="picture-size">Picture size</label>
-        <select id="picture-size"><option value="0">Auto: up to 1280×720 directly, 640×360 through Tor</option><option value="640">At most 640×360</option><option value="320">At most 320×180</option></select>
+        <select id="picture-size"><option value="0">Auto: up to 1280×720 with TURN, 640×360 through Tor</option><option value="640">At most 640×360</option><option value="320">At most 320×180</option></select>
         <label for="picture-fps">Pictures per second</label>
-        <select id="picture-fps"><option value="0">Auto: up to 30 directly, 15 through Tor</option><option value="15">At most 15</option><option value="10">At most 10</option></select>
+        <select id="picture-fps"><option value="0">Auto: up to 30 with TURN, 15 through Tor</option><option value="15">At most 15</option><option value="10">At most 10</option></select>
         <p class="hint">These are upper limits. When the network is slow, the page lowers the quality by itself so that the voice does not fall behind.</p>
         <label for="screen-size">Size of a shared screen</label>
-        <select id="screen-size"><option value="0">Auto: up to 1920×1080 directly, 1280×720 through Tor</option><option value="1280">1280×720</option><option value="1920">1920×1080</option><option value="2560">2560×1440</option><option value="3840">3840×2160</option></select>
+        <select id="screen-size"><option value="0">Auto: up to 1920×1080 with TURN, 1280×720 through Tor</option><option value="1280">1280×720</option><option value="1920">1920×1080</option><option value="2560">2560×1440</option><option value="3840">3840×2160</option></select>
         <label for="screen-fps">Pictures per second of a shared screen</label>
-        <select id="screen-fps"><option value="0">Auto: up to 30 directly, 5 through Tor</option><option value="5">5</option><option value="15">15</option><option value="30">30</option><option value="60">60</option></select>
+        <select id="screen-fps"><option value="0">Auto: up to 30 with TURN, 5 through Tor</option><option value="5">5</option><option value="15">15</option><option value="30">30</option><option value="60">60</option></select>
         <p class="hint">What you choose is also sent through Tor, and there it may cause breaks in the voice. A screen is never made larger than it is. Large sizes with 60 pictures need a fast computer and a fast network, for you and for those who watch.</p>
       </details>
     </div>
     <div id="opening">
       <label for="connection">Connection of the new room</label>
-      <select id="connection"><option value="tor">Through Tor: hides IP addresses, slower</option><option value="direct">Direct: faster, shows IP addresses</option></select>
-      <p class="hint" id="direct-hint" hidden>You and each guest will see each other's IP address, and so will the STUN servers of Cloudflare, Google, Nextcloud and Telnyx. With a VPN for the whole computer it is the address of the VPN. A VPN extension of the browser does not hide yours. If a direct connection does not open, the page says why and offers to continue through Tor.</p>
+      <select id="connection"><option value="tor">Through Tor: slower, nothing to set up</option><option value="relay">Through your TURN server: faster</option></select>
+      <p class="hint" id="relay-hint" hidden>Enter the server below, in the connection settings. Members do not see each other's IP addresses, but the server sees the address of everyone who connects through it. It cannot hear or see the call. With a VPN for the whole computer it sees the address of the VPN. A VPN extension of the browser does not hide yours. If the connection does not open, the page says why and offers to continue through Tor.</p>
       <button id="open" class="main">Open a room</button>
     </div>
     <label for="code" id="code-label">Room link</label>
     <div class="row"><input id="code" type="text" autocomplete="off" spellcheck="false"><button id="join">Join</button></div>
-    <div id="direct-choice" hidden>
-      <p class="warn">A direct call is faster, but the member who opened the room will see your IP address. So will the STUN servers of Cloudflare, Google, Nextcloud and Telnyx, and the relay server of the room if it has one. With a VPN for the whole computer it is the address of the VPN. A VPN extension of the browser does not hide yours.</p>
-      <button id="join-direct" class="main">Join directly</button><button id="join-tor">Join through Tor</button>
+    <div id="relay-choice" hidden>
+      <p class="warn">This room has a TURN server. It makes the call faster, but it sees your IP address, and so does whoever runs it. That may be the member who opened the room. It cannot hear or see the call. With a VPN for the whole computer it sees the address of the VPN. A VPN extension of the browser does not hide yours. Through Tor neither the room nor its server sees your address.</p>
+      <button id="join-relay" class="main">Join through the TURN server</button><button id="join-tor">Join through Tor</button>
     </div>
     <details id="advanced"><summary>Connection settings</summary>
     <details id="own-bridge">
@@ -125,16 +125,15 @@
       <p class="hint">Saved in this browser only. It is not part of the room link. To return to Snowflake, clear the address.</p>
     </details>
     <details id="own-server">
-      <summary>Your own STUN or TURN server</summary>
-      <p class="hint">Not required, and used only for direct connections. Voice and video go through a TURN server when they cannot go directly. The server then sees both IP addresses, but not what is said. If you open the room, guests who join directly get this server with its login and password through Tor and type nothing. Any of them could copy the password, so use one made only for this.</p>
-      <p class="hint">A STUN server only tells you your public address. Enter one if all the usual ones are blocked for you: <code>stun:stun.example.com:3478</code>, without login and password. It is asked together with the usual ones.</p>
+      <summary>Your TURN server</summary>
+      <p class="hint">Needed only to open a room through a TURN server. Guests who choose it get the server with its login and password through Tor and type nothing. Any of them could copy the password, so use one made only for this. As a guest you may enter a server of your own, and then you connect through it instead of the one of the room.</p>
       <label for="server">Address</label>
       <input id="server" type="text" placeholder="turn:relay.example.com:3478" autocomplete="off" spellcheck="false">
       <label for="server-login">Login</label>
       <input id="server-login" type="text" autocomplete="off" spellcheck="false">
       <label for="server-password">Password</label>
       <input id="server-password" type="password" autocomplete="off">
-      <p class="hint">Saved without encryption in this browser. It is not part of the room link. To remove it, clear the address and open or join a direct room.</p>
+      <p class="hint">Saved without encryption in this browser. It is not part of the room link. To remove it, clear the address and press the button that opens or joins such a room.</p>
     </details>
     </details>
   </section>
@@ -151,11 +150,11 @@
   </section>
 </main>
 <aside id="debug" aria-label="Debug">
-  <header>Debug <span><button id="debug-direct">Check direct</button> <button id="debug-copy">Copy</button></span></header>
+  <header>Debug <span><button id="debug-copy">Copy</button></span></header>
   <pre id="debug-now"></pre>
   <div id="debug-log" tabindex="0"></div>
 </aside>
-<script id="direct" type="text/plain">/*DIRECT*/</script>
+<script id="relay" type="text/plain">/*RELAY*/</script>
 <script>/*SCRIPT*/</script>
 </body>
 </html>

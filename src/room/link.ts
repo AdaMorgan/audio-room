@@ -1,4 +1,4 @@
-// Messages, sound and pictures over one stream, through Tor or direct. A frame is: length (4 bytes), type, content.
+// Messages, sound and pictures over one stream, through Tor or a TURN server. A frame is: length (4 bytes), type, content.
 import { isKey, isOff } from "./video.ts";
 
 const MAX_FRAME = 2 * 1024 * 1024; // a whole picture of a screen of 3840×2160 may take 1 MB

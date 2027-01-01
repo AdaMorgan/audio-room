@@ -23,11 +23,11 @@ const worker = `${readFileSync("tor/tor.js", "utf8")}\n${await bundle("src/tor/w
 // The version keeps a browser from using a new page with an old Worker from its cache.
 const version = createHash("sha256").update(worker).digest("hex").slice(0, 12);
 
-const direct = await bundle("src/room/direct-frame.ts");
+const relay = await bundle("src/room/relay-frame.ts");
 const room = await bundle("src/room/ui.ts", `globalThis.__torWorker="tor-worker.js?${version}";`);
 save("site/tor-worker.js", worker);
 save("site/index.html", readFileSync("src/room/index.html", "utf8")
-  .replace("/*DIRECT*/", () => direct)
+  .replace("/*RELAY*/", () => relay)
   .replace("/*SCRIPT*/", () => inPage(room)));
 
 const packed = gzipSync(worker, { level: 9 }).toString("base64");

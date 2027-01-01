@@ -1,5 +1,5 @@
 // node test/live.mjs [page url]: a call through the real Tor network, from site/ or from the given page. Also shows how far the picture is from the voice.
-// HOST_RULES is passed to the browser as --host-resolver-rules. The direct mode gets no STUN here. BRIDGE is the address of an own bridge for both. With SCREEN=1 the guest shows a drawn screen instead of the camera, with SCREEN=1920,30 in this size and with so many pictures, with SCREEN=1920,30,move everything on it moves.
+// HOST_RULES is passed to the browser as --host-resolver-rules. BRIDGE is the address of an own bridge for both. With SCREEN=1 the guest shows a drawn screen instead of the camera, with SCREEN=1920,30 in this size and with so many pictures, with SCREEN=1920,30,move everything on it moves.
 // Each member's drawn camera flashes white at the same moment as its made-up microphone beeps, every 3 seconds. The other side measures both.
 import { existsSync, readFileSync } from "node:fs"; import { createServer } from "node:http"; import { chromium } from "playwright-core";
 const site = import.meta.dirname + "/../site/", server = createServer((q, r) => { const f = site + (q.url.split("?")[0].slice(1) || "index.html"); if (q.url.includes("..") || !existsSync(f)) return r.writeHead(404).end(); r.setHeader("content-type", f.endsWith("html") ? "text/html" : "text/javascript"); r.end(readFileSync(f)); });
@@ -7,7 +7,6 @@ await new Promise(r => server.listen(0, "127.0.0.1", r));
 const url = process.argv[2] ?? `http://127.0.0.1:${server.address().port}/`, rules = process.env.HOST_RULES;
 const t0 = Date.now(), log = (...a) => console.log(`${((Date.now() - t0) / 1000).toFixed(0)}s`, ...a);
 const browser = await chromium.launch({ channel: "msedge", args: [...rules ? ["--host-resolver-rules=" + rules] : [], "--autoplay-policy=no-user-gesture-required"] });
-const noStun = () => { const RTC = RTCPeerConnection; window.RTCPeerConnection = class extends RTC { constructor() { super({ iceServers: [] }); } }; };
 const open = async (name, hash = "") => {
   const page = await (await browser.newContext({ viewport: { width: 960, height: 1000 } })).newPage();
   page.on("pageerror", e => log(name, "PAGE ERROR", e.message)); page.on("console", m => m.type() === "error" && log(name, "console:", m.text().slice(0, 200)));
@@ -28,7 +27,7 @@ const open = async (name, hash = "") => {
     window.outs = []; const connect = AudioNode.prototype.connect;
     AudioNode.prototype.connect = function (to, ...rest) { if (this instanceof AnalyserNode) outs.push(this); return connect.call(this, to, ...rest); };
   });
-  await page.addInitScript(noStun); await page.goto(url + hash); await page.fill("#name", name); await page.selectOption("#camera", ""); return page;
+  await page.goto(url + hash); await page.fill("#name", name); await page.selectOption("#camera", ""); return page;
 };
 const measure = (p, seconds) => p.evaluate(async seconds => {
   const flashes = [], beeps = [], buffer = new Float32Array(1024), out = outs.at(-1); let bright = true, loud = true;
@@ -47,7 +46,7 @@ let b0;
 try {
   const bridge = async p => { if (!process.env.BRIDGE) return; await p.evaluate(() => document.querySelectorAll("details").forEach(d => { d.open = true; })); await p.fill("#bridge", process.env.BRIDGE); };
   const a = await open("Maxim"); await bridge(a); await a.click("#open"); await a.waitForFunction(() => !document.getElementById("room").hidden, null, { timeout: 180_000 }); log("room is open");
-  const b = await open("Anna", "#" + (await a.inputValue("#invite")).split("#").pop()); b0 = b; await bridge(b); await b.click("#join"); void Promise.all([a, b].map(p => p.waitForFunction(() => /Direct connection/.test(document.getElementById("members").textContent), null, { timeout: 1000 }).then(() => log("direct connection"), () => log("NO DIRECT CONNECTION"))));
+  const b = await open("Anna", "#" + (await a.inputValue("#invite")).split("#").pop()); b0 = b; await bridge(b); await b.click("#join");
   await Promise.all([a, b].map(p => p.waitForFunction(() => document.querySelector("#members li:not(:first-child)[data-video] .state[data-tone=good]"), null, { timeout: 180_000 }))); log("both see and hear");
   if (process.env.SCREEN) { const [size, fps, moves] = process.env.SCREEN.split(","); await b.evaluate(yes => { window.screenMoves = yes; }, !!moves); if (fps) { await b.evaluate(() => { document.getElementById("quality").open = true; }); await b.selectOption("#screen-size", size); await b.selectOption("#screen-fps", fps); } await b.click("#share"); await a.waitForFunction(() => document.querySelector("#members li[data-screen][data-video] canvas")?.width >= 1280, null, { timeout: 60_000 }).then(() => log("the screen has 1280 points across"), () => log("THE SCREEN STAYS SMALL")); await a.setViewportSize({ width: 1400, height: 1000 }); }
   await a.waitForTimeout(8000);
